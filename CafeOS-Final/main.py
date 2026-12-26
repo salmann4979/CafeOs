@@ -1,16 +1,16 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-import hashlib, hmac, os, secrets, re
+import base64, hashlib, hmac, os, secrets, re
 
 from dotenv import load_dotenv
 
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import Response, FastAPI, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import create_engine, String, Integer, DateTime, ForeignKey, Float, Boolean, UniqueConstraint, select, func
+from sqlalchemy import create_engine, String, Integer, DateTime, ForeignKey, Float, Boolean, Text, UniqueConstraint, select, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session, relationship
 
 BASE = Path(__file__).resolve().parent
@@ -190,6 +190,37 @@ class CafeDetails(Base):
     phone: Mapped[str] = mapped_column(String(20), default="")
     gstin: Mapped[str] = mapped_column(String(15), default="")
 
+class ItemCost(Base):
+    __tablename__ = "item_costs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), index=True)
+    menu_item_id: Mapped[int] = mapped_column(Integer, unique=True)
+    cost: Mapped[float] = mapped_column(Float)
+
+class Leftover(Base):
+    __tablename__ = "leftovers"
+    __table_args__ = (UniqueConstraint("menu_item_id", "day"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), index=True)
+    menu_item_id: Mapped[int] = mapped_column(Integer)
+    day: Mapped[str] = mapped_column(String(10))
+    quantity: Mapped[float] = mapped_column(Float)
+
+class ItemPhoto(Base):
+    __tablename__ = "item_photos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    menu_item_id: Mapped[int] = mapped_column(Integer, unique=True)
+    data: Mapped[str] = mapped_column(Text)
+
+class Review(Base):
+    __tablename__ = "reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), index=True)
+    order_number: Mapped[str] = mapped_column(String(40), unique=True)
+    stars: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -350,11 +381,6 @@ def logout(credentials:HTTPAuthorizationCredentials|None=Depends(bearer),db:Sess
     return {"message":"Signed out"}
 @app.get("/api/health")
 def health(): return {"status":"ok","product":"CafeOS"}
-@app.get("/api/dashboard")
-def dashboard(cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
-    return {"welcome":cafe.owner_name,"cafe_name":cafe.name,"slug":cafe.slug,"menu_items":db.query(MenuItem).filter_by(cafe_id=cafe.id).count(),"tables":db.query(CafeTable).filter_by(cafe_id=cafe.id).count(),"orders_today":db.query(Order).filter(Order.cafe_id==cafe.id,Order.created_at>=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)).count()}
-
-# Menu management — all records are scoped to the signed-in café.
 @app.get("/api/menu")
 def list_menu(cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
     return [item_payload(x) for x in db.scalars(select(MenuItem).where(MenuItem.cafe_id==cafe.id).order_by(MenuItem.category,MenuItem.name)).all()]
@@ -659,3 +685,172 @@ def daily_report(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_se
     return {"date": day.strftime("%d-%m-%Y"), "bills": len(bills), "total": add(b.total for b in bills),
             "cash": add(b.total for b in bills if b.method == "Cash"), "upi": add(b.total for b in bills if b.method == "UPI"),
             "gst": add(b.cgst + b.sgst for b in bills), "discount": add(b.discount for b in bills)}
+
+
+# Tomorrow's demand, from real orders only. A plain average, not AI. Owner only.
+@app.get("/api/predictions")
+def predictions(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    ist = timedelta(hours=5, minutes=30)
+    today = (datetime.utcnow() + ist).date()
+    since = datetime.utcnow() - timedelta(days=57)
+    days = {}
+    for o in db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled", Order.created_at >= since)):
+        day = (o.created_at + ist).date()
+        if day >= today: continue  # today is not over yet
+        sold = days.setdefault(day, {})
+        for i in o.items: sold[i.item_name] = sold.get(i.item_name, 0) + i.quantity
+    tomorrow = today + timedelta(days=1)
+    out = {"date": tomorrow.strftime("%A, %d %b"), "days_of_data": len(days), "items": [], "basis": ""}
+    if len(days) < 3: return out
+    same = sorted((d for d in days if d.weekday() == tomorrow.weekday()), reverse=True)[:4]
+    used = same if len(same) >= 2 else sorted(days, reverse=True)[:7]
+    out["basis"] = f"last {len(used)} {tomorrow.strftime('%A')}s" if len(same) >= 2 else f"last {len(used)} days with sales"
+    for name in sorted({n for d in used for n in days[d]}):
+        counts = [days[d].get(name, 0) for d in used]
+        out["items"].append({"name": name, "expected": int(sum(counts) / len(counts) + 0.5), "low": min(counts), "high": max(counts)})
+    out["items"].sort(key=lambda x: -x["expected"])
+    return out
+
+
+# CafeOS Intelligence: simple averages over this cafe's own sales. Owner only.
+NEEDED_DAYS = 21
+PORTION_SIZE = {"(Half)": 0.5, "(Quarter)": 0.25}
+
+class NumberInput(BaseModel):
+    value: float = Field(ge=0, le=100000)
+
+def own_item(db, cafe, item_id):
+    if not db.scalar(select(MenuItem.id).where(MenuItem.id == item_id, MenuItem.cafe_id == cafe.id)):
+        raise HTTPException(404, "Menu item not found")
+
+def today_ist():
+    return (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
+
+@app.put("/api/intel/cost/{item_id}")
+def save_cost(item_id: int, data: NumberInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    own_item(db, cafe, item_id)
+    x = db.scalar(select(ItemCost).where(ItemCost.menu_item_id == item_id)) or ItemCost(cafe_id=cafe.id, menu_item_id=item_id)
+    x.cost = data.value; db.add(x); db.commit()
+    return {"message": "Saved"}
+
+@app.put("/api/intel/leftover/{item_id}")
+def save_leftover(item_id: int, data: NumberInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    own_item(db, cafe, item_id)
+    day = today_ist().isoformat()
+    x = db.scalar(select(Leftover).where(Leftover.menu_item_id == item_id, Leftover.day == day)) or Leftover(cafe_id=cafe.id, menu_item_id=item_id, day=day)
+    x.quantity = data.value; db.add(x); db.commit()
+    return {"message": "Saved"}
+
+@app.get("/api/intel")
+def intelligence(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    ist, today = timedelta(hours=5, minutes=30), today_ist()
+    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled",
+                                            Order.created_at > datetime.utcnow() - timedelta(days=60))).all()
+    sold, money, open_days = {}, {}, set()
+    for o in orders:
+        day = (o.created_at + ist).date()
+        open_days.add(day)
+        for i in o.items:
+            plates = i.quantity * next((v for k, v in PORTION_SIZE.items() if i.item_name.endswith(k)), 1)
+            key = (i.menu_item_id, day)
+            sold[key] = sold.get(key, 0) + plates
+            if day > today - timedelta(days=30):
+                m = money.setdefault(i.menu_item_id, [0, 0])
+                m[0] += plates; m[1] += i.unit_price * i.quantity
+    past = sorted((d for d in open_days if d < today), reverse=True)
+    tomorrow = today + timedelta(days=1)
+    use = [d for d in past if d.weekday() == tomorrow.weekday()][:4]
+    if len(use) < 2: use = past[:14]
+    ready = len(past) >= NEEDED_DAYS
+    costs = {c.menu_item_id: c.cost for c in db.scalars(select(ItemCost).where(ItemCost.cafe_id == cafe.id))}
+    items = []
+    for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id).order_by(MenuItem.name)):
+        left = db.scalars(select(Leftover).where(Leftover.menu_item_id == m.id).order_by(Leftover.day.desc()).limit(7)).all()
+        plates, revenue = money.get(m.id, [0, 0])
+        cost = costs.get(m.id)
+        each = None if cost is None else (revenue / plates if plates else m.price) - cost
+        items.append({"id": m.id, "name": m.name, "cost": cost, "plates": plates, "profit_each": each,
+                      "make": round(sum(sold.get((m.id, d), 0) for d in use) / len(use), 1) if ready else None,
+                      "left_today": next((x.quantity for x in left if x.day == today.isoformat()), None),
+                      "usual_left": round(sum(x.quantity for x in left) / len(left), 1) if left else None})
+    priced = [x for x in items if x["cost"] is not None]
+    if len(priced) >= 2 and any(x["plates"] for x in priced):
+        mid = lambda k: sorted(x[k] for x in priced)[len(priced) // 2]
+        many, rich = mid("plates"), mid("profit_each")
+        for x in priced:
+            popular, good = x["plates"] > 0 and x["plates"] >= many, x["profit_each"] > 0 and x["profit_each"] >= rich
+            x["group"] = "star" if popular and good else "price" if popular else "gem" if good else "rethink"
+    return {"days": min(len(past), NEEDED_DAYS), "needed": NEEDED_DAYS, "ready": ready,
+            "tomorrow": tomorrow.strftime("%A, %d %b"), "items": items}
+
+
+# Food photos, resized in the browser and kept in the database.
+class PhotoInput(BaseModel):
+    data: str = Field(max_length=300000)
+
+@app.put("/api/menu/{item_id}/photo")
+def save_photo(item_id: int, body: PhotoInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    own_item(db, cafe, item_id)
+    try:
+        ok = base64.b64decode(body.data, validate=True)[:3] == b"\xff\xd8\xff"
+    except ValueError:
+        ok = False
+    if not ok: raise HTTPException(422, "Please choose a photo")
+    x = db.scalar(select(ItemPhoto).where(ItemPhoto.menu_item_id == item_id)) or ItemPhoto(menu_item_id=item_id)
+    x.data = body.data; db.add(x); db.commit()
+    return {"message": "Saved"}
+
+@app.get("/photo/{item_id}")
+def photo(item_id: int, db: Session = Depends(db_session)):
+    x = db.scalar(select(ItemPhoto).join(MenuItem, MenuItem.id == ItemPhoto.menu_item_id).where(MenuItem.id == item_id))
+    if not x: return Response(status_code=204)
+    return Response(base64.b64decode(x.data), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+# Dashboard numbers, all from this cafe's own records. Owner only.
+@app.get("/api/dashboard")
+def dashboard(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    ist = timedelta(hours=5, minutes=30); today = today_ist()
+    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled",
+                        Order.created_at > datetime.utcnow() - timedelta(days=366)).order_by(Order.id.desc())).all()
+    daily, hours, now, before = {}, [0] * 24, {}, {}
+    for o in orders:
+        t = o.created_at + ist; age = (today - t.date()).days
+        d = daily.setdefault(t.date().isoformat(), [0, 0]); d[0] += 1; d[1] += o.total
+        if age < 30: hours[t.hour] += 1
+        if age < 14:
+            for i in o.items:
+                bucket = now if age < 7 else before
+                x = bucket.setdefault(i.menu_item_id, [0, i.item_name.split(" (")[0]]); x[0] += i.quantity
+    top = [{"id": k, "name": v[1], "sold": v[0], "change": round((v[0] - before[k][0]) * 100 / before[k][0]) if k in before else None}
+           for k, v in sorted(now.items(), key=lambda kv: -kv[1][0])[:3]]
+    busy = max(range(23), key=lambda h: hours[h] + hours[h + 1]) if sum(hours) >= 20 else None
+    tables = db.scalars(select(CafeTable).where(CafeTable.cafe_id == cafe.id)).all()
+    active = [o for o in orders if o.status != "Served"][:3]
+    return {"owner": cafe.owner_name, "cafe": cafe.name, "today": today.isoformat(), "daily": daily, "top": top, "busy": busy,
+            "tables": len(tables), "active_tables": len({o.table_id for o in unbilled_orders(db, cafe.id)}),
+            "new_orders": sum(o.status == "New" for o in orders),
+            "open": [{"no": o.order_number, "status": o.status, "minutes": int((datetime.utcnow() - o.created_at).total_seconds() // 60),
+                      "items": " + ".join(i.item_name for i in o.items)} for o in active],
+            "menu": [m.name for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id))]}
+
+
+# Customer reviews: only for a real order of this cafe, once per order.
+class ReviewInput(BaseModel):
+    order_number: str = Field(max_length=40)
+    stars: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=300)
+
+@app.post("/api/public/{slug}/reviews")
+def add_review(slug: str, data: ReviewInput, db: Session = Depends(db_session)):
+    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    order = cafe and db.scalar(select(Order).where(Order.cafe_id == cafe.id, Order.order_number == data.order_number))
+    if not order: raise HTTPException(404, "Order not found")
+    if db.scalar(select(Review).where(Review.order_number == data.order_number)): raise HTTPException(409, "You already reviewed this order")
+    db.add(Review(cafe_id=cafe.id, order_number=data.order_number, stars=data.stars, comment=data.comment.strip())); db.commit()
+    return {"message": "Thank you"}
+
+@app.get("/api/reviews")
+def reviews(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    rows = db.scalars(select(Review).where(Review.cafe_id == cafe.id).order_by(Review.id.desc())).all()
+    return {"average": round(sum(r.stars for r in rows) / len(rows), 1) if rows else None, "count": len(rows),
+            "latest": [{"stars": r.stars, "comment": r.comment} for r in rows[:5]]}
