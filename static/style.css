@@ -93,3 +93,9 @@ body:has(.workspace) main{max-width:none!important;padding:0!important;margin:0!
 .workspace-tabs::before{content:none!important}
 .kout{margin-top:auto;background:none;border:1px solid #ffffff33;color:#f3e9da;border-radius:10px;padding:8px;cursor:pointer}.kfoot{margin-top:0!important}
 @media(max-width:760px){.workspace-tabs .kout{margin:0;white-space:nowrap}}
+
+#bot>button{width:76px!important;height:76px!important;padding:0!important;font-size:0!important;border:0!important;border-radius:50%!important;background:#0b1020 url(/static/kunjappan.svg) center/96% no-repeat!important;box-shadow:0 0 0 2px #22e4ff,0 0 22px #22e4ffaa!important;animation:kj 3s ease-in-out infinite}
+#bot>button::after{content:none!important}
+.kbot img{animation:kf 3s ease-in-out infinite}
+@keyframes kj{50%{transform:translateY(-6px)}}
+@media(prefers-reduced-motion:reduce){#bot>button,.kbot img{animation:none}}

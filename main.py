@@ -1,7 +1,8 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import segno
+from fastapi.responses import FileResponse
 from io import BytesIO
 import base64, hashlib, hmac, os, secrets, re
 
@@ -223,6 +224,12 @@ class Review(Base):
     comment: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
+class Subscription(Base):
+    __tablename__ = "subscriptions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), unique=True)
+    paid_until: Mapped[str] = mapped_column(String(10))
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -316,7 +323,17 @@ def current_cafe(request: Request, credentials: HTTPAuthorizationCredentials | N
     cafe = db.get(Cafe, session.cafe_id)
     if not cafe: raise HTTPException(status_code=401, detail="Account not found")
     cafe.role = role
+    open_paths = ("/api/auth/me", "/api/account", "/api/account/password", "/api/account/backup")
+    if request.url.path not in open_paths and paid_until(db, cafe.id) < today_ist().isoformat():
+        raise HTTPException(402, "Your CafeOS subscription has ended. Please contact Vikastra Technologies.")
     return cafe
+
+def paid_until(db: Session, cafe_id: int) -> str:
+    x = db.scalar(select(Subscription).where(Subscription.cafe_id == cafe_id))
+    if not x:  # every cafe starts with 30 free days
+        x = Subscription(cafe_id=cafe_id, paid_until=(today_ist() + timedelta(days=30)).isoformat())
+        db.add(x); db.commit()
+    return x.paid_until
 def issue_session(db: Session, cafe: Cafe) -> str:
     token = secrets.token_urlsafe(36)
     db.add(LoginSession(token_hash=hashlib.sha256(token.encode()).hexdigest(), cafe_id=cafe.id, expires_at=datetime.utcnow()+timedelta(days=7)))
@@ -434,6 +451,8 @@ def public_menu_data(slug:str,db:Session=Depends(db_session)):
     return {"cafe":cafe.name,"items":[item_payload(x) for x in items],"tables":[{"id":t.id,"label":t.label} for t in tables]}
 @app.post("/api/public/{slug}/orders")
 def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
+    shop = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    if shop and paid_until(db, shop.id) < today_ist().isoformat(): raise HTTPException(402, "Online ordering is not available now. Please order at the counter.")
     if not data.table_id and not data.customer_name.startswith("Takeaway"): data.customer_name=f"Takeaway: {data.customer_name}"[:100]
     cafe=db.scalar(select(Cafe).where(Cafe.slug==slug))
     if not cafe: raise HTTPException(404,"Café not found")
@@ -864,3 +883,80 @@ def reviews(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session
     rows = db.scalars(select(Review).where(Review.cafe_id == cafe.id).order_by(Review.id.desc())).all()
     return {"average": round(sum(r.stars for r in rows) / len(rows), 1) if rows else None, "count": len(rows),
             "latest": [{"stars": r.stars, "comment": r.comment} for r in rows[:5]]}
+
+
+# Account: password change and backup (owner only).
+class PasswordInput(BaseModel):
+    current: str
+    new: str = Field(min_length=8, max_length=128)
+
+def rows(db, model, *where):
+    cols = [c.name for c in model.__table__.columns if c.name != "password_hash"]
+    return [{c: getattr(x, c) for c in cols} for x in db.scalars(select(model).where(*where))]
+
+@app.get("/api/account")
+def account(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    return {"email": cafe.email, "paid_until": paid_until(db, cafe.id)}
+
+@app.post("/api/account/password")
+def change_password(data: PasswordInput, request: Request, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    key = limit_key("password", cafe.id)
+    check_limit(db, key, 5, 15, "Too many wrong attempts. Try again after 15 minutes.")
+    if not verify_password(data.current, cafe.password_hash):
+        db.add(Attempt(key=key)); db.commit(); raise HTTPException(400, "Current password is wrong")
+    cafe.password_hash = hash_password(data.new)
+    mine = token_digest(request.headers["authorization"].split(" ", 1)[1])
+    staff = set(db.scalars(select(SessionStaff.token_hash)))
+    for s in db.scalars(select(LoginSession).where(LoginSession.cafe_id == cafe.id, LoginSession.token_hash != mine)):
+        if s.token_hash not in staff: db.delete(s)
+    db.commit(); return {"message": "Password changed"}
+
+@app.get("/api/account/backup")
+def backup(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    data = {m.__tablename__: rows(db, m, m.cafe_id == cafe.id) for m in (MenuItem, CafeTable, Order, Bill)}
+    data["order_items"] = rows(db, OrderItem, OrderItem.order_id.in_(select(Order.id).where(Order.cafe_id == cafe.id)))
+    for m in Base.registry.mappers:
+        model = m.class_
+        if model.__tablename__ in ("expenses", "inventory_items", "staff_members", "reviews"):
+            data[model.__tablename__] = rows(db, model, model.cafe_id == cafe.id)
+    return data
+
+# Admin panel for Vikastra. Needs ADMIN_KEY (16+ characters) in the environment.
+def admin(request: Request, db: Session = Depends(db_session)):
+    secret, given = os.getenv("ADMIN_KEY", ""), request.headers.get("x-admin-key", "")
+    if len(secret) < 16: raise HTTPException(503, "Set ADMIN_KEY (at least 16 characters) to use the admin panel")
+    key = limit_key("admin", client_ip(request))
+    check_limit(db, key, 5, 15, "Too many wrong attempts")
+    if not hmac.compare_digest(secret.encode(), given.encode()):
+        db.add(Attempt(key=key)); db.commit(); raise HTTPException(401, "Wrong admin key")
+
+@app.get("/admin")
+def admin_page(): return FileResponse(BASE / "static" / "admin.html")
+
+@app.get("/api/admin/cafes", dependencies=[Depends(admin)])
+def admin_cafes(db: Session = Depends(db_session)):
+    return [{"id": c.id, "name": c.name, "email": c.email, "paid_until": paid_until(db, c.id)} for c in db.scalars(select(Cafe).order_by(Cafe.id))]
+
+@app.post("/api/admin/cafes/{cafe_id}/{action}", dependencies=[Depends(admin)])
+def admin_action(cafe_id: int, action: str, db: Session = Depends(db_session)):
+    c = db.get(Cafe, cafe_id)
+    if not c or action not in ("extend", "block", "reset"): raise HTTPException(404, "Not found")
+    paid_until(db, c.id)
+    x = db.scalar(select(Subscription).where(Subscription.cafe_id == c.id))
+    message = "Saved"
+    if action == "extend":
+        x.paid_until = (max(date.fromisoformat(x.paid_until), today_ist()) + timedelta(days=30)).isoformat()
+    elif action == "block":
+        x.paid_until = (today_ist() - timedelta(days=1)).isoformat()
+    else:
+        temp = secrets.token_urlsafe(9)
+        c.password_hash = hash_password(temp)
+        for s in db.scalars(select(LoginSession).where(LoginSession.cafe_id == c.id)): db.delete(s)
+        message = f"Temporary password for {c.email}: {temp}"
+    db.commit(); return {"message": message}
+
+@app.get("/api/admin/backup", dependencies=[Depends(admin)])
+def admin_backup(db: Session = Depends(db_session)):
+    skip = ("login_sessions", "session_staff", "attempts")
+    with engine.connect() as con:  # everything, including password hashes, so it can be restored
+        return {t.name: [dict(r) for r in con.execute(select(t)).mappings()] for t in Base.metadata.sorted_tables if t.name not in skip}

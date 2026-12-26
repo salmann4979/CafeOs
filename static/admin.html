@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CafeOS Admin</title>
+<body style="font:15px sans-serif;max-width:820px;margin:auto;padding:20px"><h2>CafeOS Admin</h2><input id="k" type="password" placeholder="Admin key"> <button id="go">Open</button> <button id="bk">Download full backup</button><div id="list"></div>
+<script>
+const key=()=>document.getElementById('k').value;
+async function call(u,m){const r=await fetch(u,{method:m||'GET',headers:{'X-Admin-Key':key()}}),d=await r.json();if(!r.ok)throw new Error(d.detail);return d}
+async function load(){const box=document.getElementById('list');box.textContent='';for(const c of await call('/api/admin/cafes')){const p=document.createElement('p');p.textContent=`${c.name} · ${c.email} · paid until ${c.paid_until} `;
+for(const [a,t] of [['extend','+30 days'],['block','Block'],['reset','Reset password']]){const b=document.createElement('button');b.textContent=t;b.onclick=async()=>{if(!confirm(t+' for '+c.name+'?'))return;try{const d=await call(`/api/admin/cafes/${c.id}/${a}`,'POST');if(a==='reset')prompt('Send this to the owner',d.message);load()}catch(e){alert(e.message)}};p.append(b,' ')}box.append(p)}}
+document.getElementById('go').onclick=()=>load().catch(e=>alert(e.message));
+document.getElementById('bk').onclick=async()=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(await call('/api/admin/backup'))]));a.download='cafeos-backup.json';a.click()}catch(e){alert(e.message)}};
+</script>
