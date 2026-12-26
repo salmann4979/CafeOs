@@ -1,7 +1,7 @@
 // CafeOS assistant: answers from this cafe's own dashboard data. No outside AI service.
 (function(){
   const bot=document.createElement('div');bot.id='bot';bot.hidden=true;
-  bot.innerHTML=`<div id="botBox"><b>CafeOS Assistant</b><div id="botLog"><p>Hi! Ask me about today’s sales, orders, top item, busy time or tables.</p></div>${['Sales','Orders','Top item','Busy time','Tables','Reviews'].map(q=>`<button class="q">${q}</button>`).join('')}<form><input placeholder="innathe sales ethra?"></form></div><button aria-label="Assistant">🤖</button>`;
+  bot.innerHTML=`<div id="botBox"><b>കഫേ കുഞ്ഞപ്പൻ</b><div id="botLog"><p>Hi! Ask me about today’s sales, orders, top item, busy time or tables.</p></div>${['Sales','Orders','Top item','Busy time','Tables','Reviews'].map(q=>`<button class="q">${q}</button>`).join('')}<form><input placeholder="innathe sales ethra?"></form></div><button aria-label="Assistant">🤖</button>`;
   document.body.appendChild(bot);
   const log=bot.querySelector('#botLog');
   const say=t=>{const p=document.createElement('p');p.textContent=t;log.appendChild(p);log.scrollTop=log.scrollHeight;};

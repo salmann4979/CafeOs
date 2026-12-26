@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+import segno
+from io import BytesIO
 import base64, hashlib, hmac, os, secrets, re
 
 from dotenv import load_dotenv
@@ -211,6 +213,15 @@ class ItemPhoto(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     menu_item_id: Mapped[int] = mapped_column(Integer, unique=True)
     data: Mapped[str] = mapped_column(Text)
+
+class Review(Base):
+    __tablename__ = "reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), index=True)
+    order_number: Mapped[str] = mapped_column(String(40), unique=True)
+    stars: Mapped[int] = mapped_column(Integer)
+    comment: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
@@ -423,6 +434,7 @@ def public_menu_data(slug:str,db:Session=Depends(db_session)):
     return {"cafe":cafe.name,"items":[item_payload(x) for x in items],"tables":[{"id":t.id,"label":t.label} for t in tables]}
 @app.post("/api/public/{slug}/orders")
 def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
+    if not data.table_id and not data.customer_name.startswith("Takeaway"): data.customer_name=f"Takeaway: {data.customer_name}"[:100]
     cafe=db.scalar(select(Cafe).where(Cafe.slug==slug))
     if not cafe: raise HTTPException(404,"Café not found")
     if data.table_id and not db.scalar(select(CafeTable).where(CafeTable.id==data.table_id,CafeTable.cafe_id==cafe.id)): raise HTTPException(400,"Invalid table")
@@ -604,7 +616,7 @@ class TableBillInput(BaseModel):
 def unbilled_orders(db: Session, cafe_id: int):
     billed = set(db.scalars(select(Bill.order_id).where(Bill.cafe_id == cafe_id)))
     billed |= set(db.scalars(select(BillOrder.order_id).join(Bill, Bill.id == BillOrder.bill_id).where(Bill.cafe_id == cafe_id)))
-    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, Order.table_id.is_not(None), Order.status != "Cancelled",
+    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, (Order.table_id.is_not(None)) | Order.customer_name.startswith("Takeaway"), Order.status != "Cancelled",
                                           Order.created_at > datetime.utcnow() - timedelta(hours=24)).order_by(Order.id)).all()
     return [o for o in rows if o.id not in billed]
 
@@ -612,8 +624,8 @@ def unbilled_orders(db: Session, cafe_id: int):
 def open_tables(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     groups = {}
     for o in unbilled_orders(db, cafe.id):
-        t = db.get(CafeTable, o.table_id)
-        g = groups.setdefault(o.table_id, {"label": t.label if t else "Table", "order_ids": [], "items": [], "subtotal": 0})
+        t = db.get(CafeTable, o.table_id) if o.table_id else None
+        g = groups.setdefault(o.table_id or f"t{o.id}", {"label": t.label if t else o.customer_name, "order_ids": [], "items": [], "subtotal": 0})
         g["order_ids"].append(o.id)
         g["items"] += [f"{i.item_name} × {i.quantity}" for i in o.items]
         g["subtotal"] = round(g["subtotal"] + o.total, 2)
@@ -625,7 +637,7 @@ def bill_table(data: TableBillInput, cafe: Cafe = Depends(current_cafe), db: Ses
     if data.gst_rate not in {0, 5, 18}: raise HTTPException(422, "Invalid GST rate")
     db.execute(select(Cafe.id).where(Cafe.id == cafe.id).with_for_update())
     orders = [o for o in unbilled_orders(db, cafe.id) if o.id in set(data.order_ids)]
-    if len(orders) != len(set(data.order_ids)) or len({o.table_id for o in orders}) != 1:
+    if len(orders) != len(set(data.order_ids)) or len({o.table_id or -o.id for o in orders}) != 1:
         raise HTTPException(409, "These orders have changed. Refresh and try again.")
     parts = [sum(paise(i.unit_price) * i.quantity for i in o.items) for o in orders]
     subtotal, discount = sum(parts), paise(data.discount)
@@ -713,6 +725,13 @@ class NumberInput(BaseModel):
 def own_item(db, cafe, item_id):
     if not db.scalar(select(MenuItem.id).where(MenuItem.id == item_id, MenuItem.cafe_id == cafe.id)):
         raise HTTPException(404, "Menu item not found")
+
+@app.get("/qr.svg")
+def qr_svg(text: str):
+    if not 0 < len(text) <= 300: raise HTTPException(422, "Invalid QR text")
+    out = BytesIO()
+    segno.make(text, error="m").save(out, kind="svg", scale=8, border=3, light="white")
+    return Response(out.getvalue(), media_type="image/svg+xml")
 
 def today_ist():
     return (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
@@ -818,8 +837,30 @@ def dashboard(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_sessi
     tables = db.scalars(select(CafeTable).where(CafeTable.cafe_id == cafe.id)).all()
     active = [o for o in orders if o.status != "Served"][:3]
     return {"owner": cafe.owner_name, "cafe": cafe.name, "today": today.isoformat(), "daily": daily, "top": top, "busy": busy,
-            "tables": len(tables), "active_tables": len({o.table_id for o in unbilled_orders(db, cafe.id)}),
+            "tables": len(tables), "active_tables": len({o.table_id for o in unbilled_orders(db, cafe.id) if o.table_id}),
             "new_orders": sum(o.status == "New" for o in orders),
             "open": [{"no": o.order_number, "status": o.status, "minutes": int((datetime.utcnow() - o.created_at).total_seconds() // 60),
                       "items": " + ".join(i.item_name for i in o.items)} for o in active],
             "menu": [m.name for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id))]}
+
+
+# Customer reviews: only for a real order of this cafe, once per order.
+class ReviewInput(BaseModel):
+    order_number: str = Field(max_length=40)
+    stars: int = Field(ge=1, le=5)
+    comment: str = Field(default="", max_length=300)
+
+@app.post("/api/public/{slug}/reviews")
+def add_review(slug: str, data: ReviewInput, db: Session = Depends(db_session)):
+    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    order = cafe and db.scalar(select(Order).where(Order.cafe_id == cafe.id, Order.order_number == data.order_number))
+    if not order: raise HTTPException(404, "Order not found")
+    if db.scalar(select(Review).where(Review.order_number == data.order_number)): raise HTTPException(409, "You already reviewed this order")
+    db.add(Review(cafe_id=cafe.id, order_number=data.order_number, stars=data.stars, comment=data.comment.strip())); db.commit()
+    return {"message": "Thank you"}
+
+@app.get("/api/reviews")
+def reviews(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    rows = db.scalars(select(Review).where(Review.cafe_id == cafe.id).order_by(Review.id.desc())).all()
+    return {"average": round(sum(r.stars for r in rows) / len(rows), 1) if rows else None, "count": len(rows),
+            "latest": [{"stars": r.stars, "comment": r.comment} for r in rows[:5]]}
