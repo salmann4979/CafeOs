@@ -38,37 +38,3 @@ body:has(.tab){background:#f3ece2;--accent:#2f5d3a}
 .workspace:has(.dash) .workspace-head{display:none}
 #dChart svg{max-height:240px}
 @media(min-width:1100px){.dmid{grid-template-columns:2fr 1fr 1fr}.dmid>.dc:first-child{grid-column:auto}}
-#asst{position:fixed;right:16px;bottom:16px;z-index:50;display:flex;flex-direction:column;align-items:flex-end;gap:10px}
-#asst .abtn{background:#2b221b;color:#f7dfb9;border:0;border-radius:30px;padding:14px 20px;font-weight:700;box-shadow:0 8px 24px #0004}
-#asst .apanel{width:min(330px,calc(100vw - 32px));background:#fffaf4;color:#2a211b;border:1px solid #e8ded2;border-radius:18px;padding:14px;box-shadow:0 16px 40px #0003}
-#asst .alog{max-height:220px;overflow:auto}#asst .alog p{background:#f1e9de;border-radius:12px;padding:8px 12px;margin:8px 0;font-size:13px}#asst .alog p.me{background:#33402a;color:#fff;margin-left:40px}
-#asst .achips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}#asst .achips button{font-size:12px;border:1px solid #d9cbb8;background:none;border-radius:20px;padding:5px 10px;color:#2a211b}
-#asst form{display:flex;gap:6px}#asst input{flex:1;min-width:0;padding:9px;border-radius:10px}#asst form button{border:0;border-radius:10px;background:#33402a;color:#fff;padding:0 14px}
-
-/* v2: cafe glass theme */
-:root{--accent:#2f4a2c;--accent2:#3e6139;--ink:#fff8ee}
-body{background:radial-gradient(circle at 78% 8%,#ffe3ae 0 3%,#e8b97a55 9%,transparent 22%),radial-gradient(circle at 4% 90%,#55703acc,transparent 26%),radial-gradient(circle at 96% 70%,#6d4a2ecc,transparent 34%),radial-gradient(circle at 30% 4%,#7d8a4f99,transparent 24%),linear-gradient(120deg,#8d6f54,#d9c2a5 42%,#efe0cb 62%,#a98868) fixed!important}
-.workspace{background:none!important;border:0!important;box-shadow:none!important;padding:16px!important;margin-top:12px!important;max-width:1500px!important}
-.workspace-tabs{background:linear-gradient(180deg,#33261c,#201710)!important;box-shadow:0 16px 40px #2b1c1066}
-.workspace-content .dc,.data-card,.chip,.dquick button,.dtop input,#workspaceContent article,#workspaceContent aside{background:#fff6eac4!important;backdrop-filter:blur(16px);border:1px solid #ffffff99!important;box-shadow:0 12px 30px #4a2f1826!important;color:#231c16}
-.workspace-content:not(:has(.dash)),.workspace-head{background:#fff6eabf;backdrop-filter:blur(16px);border-radius:18px;padding:18px}
-.primary,.small-btn.primary{background:#2f4a2c!important;color:#fff8ee!important;border-color:#2f4a2c!important}
-.dstats .dc::before{content:'🛍';display:grid;place-items:center;width:44px;height:44px;border-radius:12px;background:#dfe8d6;font-size:21px;margin-bottom:10px}
-.dstats .dc:nth-child(2)::before{content:'₹';color:#2f4a2c;font-weight:800}.dstats .dc:nth-child(3)::before{content:'👥'}.dstats .dc:nth-child(4)::before{content:'📈'}
-.dstats .dc{background:linear-gradient(170deg,#fff6eacc 55%,#cfddc2cc)!important}
-.food-photo{width:100%}
-#bot{position:fixed;right:18px;bottom:18px;z-index:50;font-size:14px}
-#bot>button{width:62px;height:62px;border-radius:50%;border:3px solid #fff;background:#2b221b;font-size:30px;box-shadow:0 10px 30px #0006}
-#botBox{display:none;position:absolute;right:0;bottom:74px;width:min(320px,86vw);background:#2b221bf2;color:#f7ecdd;border-radius:18px;padding:14px;box-shadow:0 16px 40px #0007}
-#bot.open #botBox{display:block}#botLog{max-height:220px;overflow:auto;margin:10px 0}#botLog p{background:#ffffff1a;border-radius:10px;padding:8px 10px;margin:6px 0;white-space:pre-line}
-#botBox .q{border:0;border-radius:20px;background:#f7dfb9;color:#2b221b;padding:6px 10px;margin:3px;font-size:12px}#botBox input{width:100%;border-radius:10px;padding:9px;margin-top:6px}
-
-/* glass cafe theme */
-body{background:radial-gradient(circle at 75% 8%,#ffd99a 0,transparent 28%),radial-gradient(circle at 12% 30%,#7d9460 0,transparent 30%),radial-gradient(circle at 90% 85%,#a8744a 0,transparent 35%),linear-gradient(135deg,#cdb49a,#efe3d3 50%,#b99a7e) fixed}
-.workspace{background:#fff6ec80!important;border:1px solid #ffffff90!important}
-.workspace-tabs{background:linear-gradient(170deg,#3b2a1e,#1d140e)!important}
-.dc,.dquick button,.data-card,.chip{background:#fff8f0b8!important;border:1px solid #ffffffa0!important;backdrop-filter:blur(12px);box-shadow:0 10px 30px #3b2a1e24!important;border-radius:20px}
-.dstats .dc{border-bottom:4px solid #4f7d46!important}.dstats .dc:last-child{border-bottom-color:#e8a93a!important}
-.primary,.dh button.sel{background:#33502f!important;color:#fff!important}
-.insight{background:linear-gradient(135deg,#3b2a1e,#1d140e)}
-#botBox{background:#2b1f16!important}

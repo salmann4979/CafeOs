@@ -1,5 +1,5 @@
 async function dashboardTab(root){
-  const rv=await api('/api/reviews'),d=await api('/api/dashboard'),e=escapeHtml,rs=v=>'₹'+Math.round(v).toLocaleString('en-IN');
+  const d=await api('/api/dashboard'),e=escapeHtml,rs=v=>'₹'+Math.round(v).toLocaleString('en-IN');
   const day=n=>{const x=new Date(d.today+'T00:00:00Z');x.setUTCDate(x.getUTCDate()-n);return x.toISOString().slice(0,10)};
   const get=k=>d.daily[k]||[0,0],t=get(d.today),y=get(day(1)),h=new Date().getHours();
   const diff=(a,b)=>b?`<small class="${a<b?'dn':'up'}">${a<b?'↓':'↑'} ${Math.abs(Math.round((a-b)*100/b))}% vs yesterday</small>`:'<small>today</small>';
@@ -10,7 +10,7 @@ async function dashboardTab(root){
   <div class="dtop"><input id="dSearch" list="dList" placeholder="Search menu or section, then press Enter"><datalist id="dList">${[...d.menu,...[...document.querySelectorAll('.tab')].map(x=>x.textContent)].map(x=>`<option value="${e(x)}">`).join('')}</datalist>
     <span class="chip">${e(d.cafe)}</span><button class="chip" id="dBell">🔔 ${d.new_orders}</button></div>
   <h2>Good ${h>=5&&h<12?'morning':h<17&&h>=12?'afternoon':'evening'}, ${e(d.owner)}</h2><p>Here’s what’s happening at your café today.</p>
-  <div class="dstats">${stat('Total orders',t[0],diff(t[0],y[0]))}${stat('Total revenue',rs(t[1]),diff(t[1],y[1]))}${stat('Active tables',`${d.active_tables} / ${d.tables}`,'<small>waiting for bill</small>')}${stat('Rating',rv.count?rv.average+' ★':'-',`<small>${rv.count} reviews</small>`)}</div>
+  <div class="dstats">${stat('Total orders',t[0],diff(t[0],y[0]))}${stat('Total revenue',rs(t[1]),diff(t[1],y[1]))}${stat('Active tables',`${d.active_tables} / ${d.tables}`,'<small>waiting for bill</small>')}${stat('Average order',t[0]?rs(t[1]/t[0]):'-','<small>today</small>')}</div>
   <div class="dmid"><div class="dc"><div class="dh"><h4>Sales overview</h4><span>${['week','month','year'].map(p=>`<button data-p="${p}">This ${p}</button>`).join('')}</span></div><div id="dChart"></div></div>
     <div class="dc"><div class="dh"><h4>Top items</h4><small>7 days</small></div>${d.top.map(x=>`<div class="drow"><img src="/photo/${x.id}" alt="" onerror="this.remove()"><div><b>${e(x.name)}</b><br><small>${x.sold} sold${x.change===null?'':` · ${x.change>=0?'↑':'↓'} ${Math.abs(x.change)}%`}</small></div></div>`).join('')||'<p>No sales yet.</p>'}</div>
     <div class="dc"><div class="dh"><h4>Upcoming orders</h4></div>${d.open.map(o=>`<div class="drow"><div><b>#${e(o.no)}</b> <small>${o.minutes<60?o.minutes+' min ago':Math.floor(o.minutes/60)+' h ago'}</small><br><small>${e(o.items)}</small></div><em>${e(o.status)}</em></div>`).join('')||'<p>No open orders.</p>'}<button class="link" data-go="orders">View all orders →</button></div></div>

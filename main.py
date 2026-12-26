@@ -212,15 +212,6 @@ class ItemPhoto(Base):
     menu_item_id: Mapped[int] = mapped_column(Integer, unique=True)
     data: Mapped[str] = mapped_column(Text)
 
-class Review(Base):
-    __tablename__ = "reviews"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), index=True)
-    order_number: Mapped[str] = mapped_column(String(40), unique=True)
-    stars: Mapped[int] = mapped_column(Integer)
-    comment: Mapped[str] = mapped_column(String(300), default="")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -832,25 +823,3 @@ def dashboard(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_sessi
             "open": [{"no": o.order_number, "status": o.status, "minutes": int((datetime.utcnow() - o.created_at).total_seconds() // 60),
                       "items": " + ".join(i.item_name for i in o.items)} for o in active],
             "menu": [m.name for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id))]}
-
-
-# Customer reviews: only for a real order of this cafe, once per order.
-class ReviewInput(BaseModel):
-    order_number: str = Field(max_length=40)
-    stars: int = Field(ge=1, le=5)
-    comment: str = Field(default="", max_length=300)
-
-@app.post("/api/public/{slug}/reviews")
-def add_review(slug: str, data: ReviewInput, db: Session = Depends(db_session)):
-    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
-    order = cafe and db.scalar(select(Order).where(Order.cafe_id == cafe.id, Order.order_number == data.order_number))
-    if not order: raise HTTPException(404, "Order not found")
-    if db.scalar(select(Review).where(Review.order_number == data.order_number)): raise HTTPException(409, "You already reviewed this order")
-    db.add(Review(cafe_id=cafe.id, order_number=data.order_number, stars=data.stars, comment=data.comment.strip())); db.commit()
-    return {"message": "Thank you"}
-
-@app.get("/api/reviews")
-def reviews(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
-    rows = db.scalars(select(Review).where(Review.cafe_id == cafe.id).order_by(Review.id.desc())).all()
-    return {"average": round(sum(r.stars for r in rows) / len(rows), 1) if rows else None, "count": len(rows),
-            "latest": [{"stars": r.stars, "comment": r.comment} for r in rows[:5]]}
