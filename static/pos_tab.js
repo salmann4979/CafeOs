@@ -58,35 +58,7 @@ async function posTab(root) {
     $('posDiscount').onchange=e=>{discount=Math.max(0,Number(e.target.value)||0);render();};
     $('posClear').onclick=()=>{cart=[];discount=0;render();};
     $('tableRefresh').onclick=async()=>{tables=await api('/api/bills/tables');render();};
-    root.querySelectorAll('[data-table]').forEach(el=>el.onclick=async()=>{
-      const t=tables[el.dataset.table];
-      const answer=prompt(`${t.label}: ${money(t.subtotal)} before GST. Discount (₹)?`,'0');if(answer===null)return;
-      const off=Number(answer)||0,gst=Math.round((t.subtotal-off)*rate/2+1e-7)*2/100;
-      if(!confirm(`Collect ${money(t.subtotal-off+gst)} by ${method}. Payment received?`))return;
-      el.disabled=true;const w=popup();
-      try{
-        const bill=await api('/api/bills/tables',{method:'POST',body:JSON.stringify({order_ids:t.order_ids,discount:off,gst_rate:rate,method})});
-        if(w)print(w,bill);bills=[bill,...bills].slice(0,20);
-      }catch(err){if(w)w.close();alert(err.message);}
-      tables=await api('/api/bills/tables');render();
-    });
-    $('dayReport').onclick=async()=>{
-      const w=popup();if(!w)return;
-      try{
-        const r=await api('/api/reports/daily');
-        const row=(k,v)=>`<tr><td>${k}</td><td style="text-align:right">${v}</td></tr>`;
-        w.document.write(`<html><head><meta charset="utf-8"><title>Closing ${r.date}</title><style>body{font:14px Arial;padding:24px}h2,p{text-align:center}table{width:100%;border-collapse:collapse}td{padding:6px 0;border-bottom:1px dashed #bbb}</style></head><body><h2>${safe(cafeName)}</h2><p>Daily closing · ${r.date}</p><table>${row('Bills',r.bills)}${row('Cash',money(r.cash))}${row('UPI',money(r.upi))}${row('GST included',money(r.gst))}${row('Discount given',money(r.discount))}${row('<b>Total sales</b>','<b>'+money(r.total)+'</b>')}</table><script>window.onload=()=>window.print()<\/script></body></html>`);
-        w.document.close();
-      }catch(err){w.close();alert(err.message);}
-    };
-    if($('editDetails')&&owner)$('editDetails').onclick=async()=>{
-      const address=prompt('Café address',details.address);if(address===null)return;
-      const phone=prompt('Phone number',details.phone);if(phone===null)return;
-      const gstin=prompt('GSTIN (leave empty if not registered)',details.gstin);if(gstin===null)return;
-      const gstNew=prompt('Your registered GST rate: 0, 5 or 18 (0 if not registered)',details.gst_rate);if(gstNew===null)return;
-      const upi=prompt('UPI ID for payment QR, like name@bank (optional)',details.upi||'');if(upi===null)return;
-      try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify({address,phone,gstin,upi,gst_rate:Number(gstNew)})});details=await api('/api/cafe-details');rate=details.gst_rate;render();alert('Saved');}catch(err){alert(err.message);}
-    };
+    root.querySelectorAll('[data-table]').forEach(el=>el.onclick=()=>preview(tables[el.dataset.table]));
     $('posUpi').onclick=()=>{const net=cart.reduce((n,x)=>n+x.price*x.quantity,0)-discount;if(net<=0)return alert('Add items first.');
       if(!details.upi)return alert('Add your UPI ID in Bill details first.');
       const amount=net+Math.round(net*rate/2+1e-7)*2/100,w=popup();if(!w)return;
@@ -108,6 +80,29 @@ async function posTab(root) {
   function upiQr(amount){return `${location.origin}/qr.svg?text=${encodeURIComponent(`upi://pay?pa=${details.upi}&pn=${encodeURIComponent(cafeName)}&am=${Number(amount).toFixed(2)}&cu=INR`)}`;}
   function share(b){const text=`${cafeName}\nBill #${b.bill_no}\n${b.items.map(i=>`${i.name} x ${i.quantity}: ₹${(i.unit_price*i.quantity).toFixed(2)}`).join('\n')}\nGST: ₹${(b.cgst+b.sgst).toFixed(2)}${b.discount?`\nDiscount: ₹${b.discount.toFixed(2)}`:''}\nTotal: ₹${b.total.toFixed(2)} (${b.method})\nPDF bill: ${location.origin}${b.pdf}\nThank you!`;
     return `https://wa.me/${b.phone?'91'+b.phone:''}?text=${encodeURIComponent(text)}`;}
+  function preview(t){
+    const lines={};t.lines.forEach(i=>{const k=i.name+'|'+i.unit_price;(lines[k]=lines[k]||{...i,quantity:0}).quantity+=i.quantity});
+    const sub=t.lines.reduce((n,i)=>n+i.unit_price*i.quantity,0);
+    const row=(k,v)=>`<div style="display:flex;justify-content:space-between;gap:12px;padding:5px 0"><span>${k}</span><span>${v}</span></div>`;
+    const m=document.createElement('div');m.style.cssText='position:fixed;inset:0;background:#0008;z-index:100;display:flex;align-items:center;justify-content:center;padding:16px';
+    m.innerHTML=`<div style="background:#fff;color:#161616;border-radius:14px;padding:22px;width:min(100%,360px);max-height:90vh;overflow:auto"><h3 style="margin:0 0 10px">${safe(t.label)} · Bill preview</h3>
+      ${Object.values(lines).map(i=>row(`${safe(i.name)} × ${i.quantity}`,money(i.unit_price*i.quantity))).join('')}<hr>${row('Subtotal',money(sub))}
+      <label style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">Discount (₹)<input id="pvOff" type="number" min="0" step="any" placeholder="0" style="width:110px;padding:8px"></label>
+      <div id="pvSum"></div>
+      <label style="display:flex;justify-content:space-between;align-items:center;padding:6px 0">Payment<select id="pvPay" style="padding:8px">${['Cash','UPI'].map(x=>`<option ${x===method?'selected':''}>${x}</option>`).join('')}</select></label>
+      <div style="display:flex;gap:8px;margin-top:12px"><button class="small-btn" id="pvNo">Cancel</button><button class="primary" id="pvOk" style="flex:1">Payment received · Print</button></div></div>`;
+    document.body.appendChild(m);
+    const q=s=>m.querySelector(s),off=()=>Number(q('#pvOff').value)||0;
+    const update=()=>{const d=off(),bad=d<0||d>sub,half=Math.round((sub-d)*rate/2+1e-7)/100;q('#pvOk').disabled=bad;
+      q('#pvSum').innerHTML=bad?'<p style="color:#b3261e">Discount cannot be more than the subtotal.</p>':(rate?row(`CGST ${rate/2}%`,money(half))+row(`SGST ${rate/2}%`,money(half)):'')+row('<b style="font-size:20px">Total</b>',`<b style="font-size:20px">${money(sub-d+half*2)}</b>`)};
+    q('#pvOff').oninput=update;update();
+    q('#pvNo').onclick=()=>m.remove();
+    q('#pvOk').onclick=async()=>{q('#pvOk').disabled=true;const w=popup(),pay=q('#pvPay').value;
+      try{const bill=await api('/api/bills/tables',{method:'POST',body:JSON.stringify({order_ids:t.order_ids,discount:off(),gst_rate:rate,method:pay})});
+        if(w)print(w,bill);bills=[bill,...bills].slice(0,20);
+      }catch(e){if(w)w.close();alert(e.message);}
+      m.remove();tables=await api('/api/bills/tables');render();};
+  }
   function popup(){const w=window.open('','_blank','width=420,height=650');if(!w)alert('Allow pop-ups to print bills.');return w;}
   function print(w,b){
     const row=(k,v)=>`<tr><td>${k}</td><td style="text-align:right">${v}</td></tr>`;

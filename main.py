@@ -709,6 +709,7 @@ def open_tables(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_ses
         t = db.get(CafeTable, o.table_id) if o.table_id else None
         g = groups.setdefault(o.table_id or f"t{o.id}", {"label": t.label if t else o.customer_name, "order_ids": [], "items": [], "subtotal": 0})
         g["order_ids"].append(o.id)
+        g.setdefault("lines", []).extend({"name": i.item_name, "quantity": i.quantity, "unit_price": i.unit_price} for i in o.items)
         g["items"] += [f"{i.item_name} × {i.quantity}" for i in o.items]
         g["subtotal"] = round(g["subtotal"] + o.total, 2)
         g["served"] = g.get("served", True) and o.status == "Served"
