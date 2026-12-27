@@ -324,9 +324,14 @@ def current_cafe(request: Request, credentials: HTTPAuthorizationCredentials | N
     if not cafe: raise HTTPException(status_code=401, detail="Account not found")
     cafe.role = role
     open_paths = ("/api/auth/me", "/api/account", "/api/account/password", "/api/account/backup")
-    if request.url.path not in open_paths and paid_until(db, cafe.id) < today_ist().isoformat():
+    until = paid_until(db, cafe.id)
+    if request.url.path not in open_paths and until == PENDING:
+        raise HTTPException(403, "Your café is waiting for approval. Please contact Vikastra Technologies.")
+    if request.url.path not in open_paths and until < today_ist().isoformat():
         raise HTTPException(402, "Your CafeOS subscription has ended. Please contact Vikastra Technologies.")
     return cafe
+
+PENDING = "2000-01-01"  # new cafes wait for admin approval
 
 def paid_until(db: Session, cafe_id: int) -> str:
     x = db.scalar(select(Subscription).where(Subscription.cafe_id == cafe_id))
@@ -367,6 +372,7 @@ def register(data: RegisterInput, db: Session = Depends(db_session)):
     while db.scalar(select(Cafe).where(Cafe.slug==slug)): n+=1; slug=f"{base}-{n}"
     cafe=Cafe(name=cafe_name,slug=slug,owner_name=owner,email=email,password_hash=hash_password(data.password))
     db.add(cafe); db.commit(); db.refresh(cafe)
+    db.add(Subscription(cafe_id=cafe.id, paid_until=PENDING)); db.commit()
     return {"access_token":issue_session(db,cafe),"token_type":"bearer","cafe":cafe_payload(cafe)}
 @app.post("/api/auth/login")
 def login(data: LoginInput, request: Request, db: Session=Depends(db_session)):
@@ -940,11 +946,13 @@ def admin_cafes(db: Session = Depends(db_session)):
 @app.post("/api/admin/cafes/{cafe_id}/{action}", dependencies=[Depends(admin)])
 def admin_action(cafe_id: int, action: str, db: Session = Depends(db_session)):
     c = db.get(Cafe, cafe_id)
-    if not c or action not in ("extend", "block", "reset"): raise HTTPException(404, "Not found")
+    if not c or action not in ("approve", "extend", "block", "reset"): raise HTTPException(404, "Not found")
     paid_until(db, c.id)
     x = db.scalar(select(Subscription).where(Subscription.cafe_id == c.id))
     message = "Saved"
-    if action == "extend":
+    if action == "approve":
+        if x.paid_until == PENDING: x.paid_until = (today_ist() + timedelta(days=30)).isoformat()
+    elif action == "extend":
         x.paid_until = (max(date.fromisoformat(x.paid_until), today_ist()) + timedelta(days=30)).isoformat()
     elif action == "block":
         x.paid_until = (today_ist() - timedelta(days=1)).isoformat()
