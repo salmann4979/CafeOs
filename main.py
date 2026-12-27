@@ -230,6 +230,14 @@ class Subscription(Base):
     cafe_id: Mapped[int] = mapped_column(ForeignKey("cafes.id"), unique=True)
     paid_until: Mapped[str] = mapped_column(String(10))
 
+class Activity(Base):
+    __tablename__ = "activity"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(Integer, index=True)
+    who: Mapped[str] = mapped_column(String(140))
+    action: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -323,6 +331,8 @@ def current_cafe(request: Request, credentials: HTTPAuthorizationCredentials | N
     cafe = db.get(Cafe, session.cafe_id)
     if not cafe: raise HTTPException(status_code=401, detail="Account not found")
     cafe.role = role
+    request.state.cafe_id = cafe.id
+    request.state.who = "Owner" if role == "owner" else f"{staff.name} ({role})"
     open_paths = ("/api/auth/me", "/api/account", "/api/account/password", "/api/account/backup")
     until = paid_until(db, cafe.id)
     if request.url.path not in open_paths and until == PENDING:
@@ -470,7 +480,7 @@ def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
         item=db.scalar(select(MenuItem).where(MenuItem.id==line.menu_item_id,MenuItem.cafe_id==cafe.id,MenuItem.available==True))
         if not item: raise HTTPException(400,"One or more menu items are unavailable")
         price,label=portion_of(item,line.portion); items.append((item,label,price,line.quantity)); total+=price*line.quantity
-    order=Order(cafe_id=cafe.id,table_id=data.table_id,order_number="C"+secrets.token_hex(3).upper(),customer_name=data.customer_name.strip()[:100] or "Guest",status="New",total=round(total,2))
+    order=Order(cafe_id=cafe.id,table_id=data.table_id,order_number="C"+secrets.token_hex(3).upper(),customer_name=data.customer_name.strip()[:100] or "Guest",status="Pending",total=round(total,2))
     db.add(order); db.flush()
     for item,label,price,qty in items: db.add(OrderItem(order_id=order.id,menu_item_id=item.id,item_name=label,quantity=qty,unit_price=price))
     db.commit(); db.refresh(order)
@@ -482,9 +492,10 @@ def list_orders(cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
     orders=db.scalars(select(Order).where(Order.cafe_id==cafe.id).order_by(Order.created_at.desc()).limit(100)).all()
     return [order_payload(o) for o in orders]
 @app.patch("/api/orders/{order_id}/status")
-def update_order_status(order_id:int,data:StatusInput,cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
+def update_order_status(request: Request, order_id:int,data:StatusInput,cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
     allowed={"New","Preparing","Ready","Served","Cancelled"}
     if data.status not in allowed: raise HTTPException(422,"Invalid order status")
+    request.state.note = "to " + data.status
     order=db.scalar(select(Order).where(Order.id==order_id,Order.cafe_id==cafe.id))
     if not order: raise HTTPException(404,"Order not found")
     order.status=data.status; db.commit(); db.refresh(order); return order_payload(order)
@@ -541,8 +552,8 @@ def expense_delete(expense_id:int,cafe:Cafe=Depends(current_cafe),db:Session=Dep
 def analytics(cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
     start=datetime.utcnow().replace(hour=0,minute=0,second=0,microsecond=0)
     month=start.replace(day=1)
-    today_orders=db.scalars(select(Order).where(Order.cafe_id==cafe.id,Order.created_at>=start,Order.status!="Cancelled")).all()
-    month_orders=db.scalars(select(Order).where(Order.cafe_id==cafe.id,Order.created_at>=month,Order.status!="Cancelled")).all()
+    today_orders=db.scalars(select(Order).where(Order.cafe_id==cafe.id,Order.created_at>=start,Order.status.not_in(["Cancelled","Pending"]))).all()
+    month_orders=db.scalars(select(Order).where(Order.cafe_id==cafe.id,Order.created_at>=month,Order.status.not_in(["Cancelled","Pending"]))).all()
     today_exp=sum(x.amount for x in db.scalars(select(Expense).where(Expense.cafe_id==cafe.id,Expense.created_at>=start)).all())
     month_exp=sum(x.amount for x in db.scalars(select(Expense).where(Expense.cafe_id==cafe.id,Expense.created_at>=month)).all())
     return {"today_sales":round(sum(x.total for x in today_orders),2),"today_expenses":round(today_exp,2),"today_estimated_profit":round(sum(x.total for x in today_orders)-today_exp,2),"month_sales":round(sum(x.total for x in month_orders),2),"month_expenses":round(month_exp,2),"month_estimated_profit":round(sum(x.total for x in month_orders)-month_exp,2),"today_orders":len(today_orders),"month_orders":len(month_orders)}
@@ -641,7 +652,7 @@ class TableBillInput(BaseModel):
 def unbilled_orders(db: Session, cafe_id: int):
     billed = set(db.scalars(select(Bill.order_id).where(Bill.cafe_id == cafe_id)))
     billed |= set(db.scalars(select(BillOrder.order_id).join(Bill, Bill.id == BillOrder.bill_id).where(Bill.cafe_id == cafe_id)))
-    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, (Order.table_id.is_not(None)) | Order.customer_name.startswith("Takeaway"), Order.status != "Cancelled",
+    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, (Order.table_id.is_not(None)) | Order.customer_name.startswith("Takeaway"), Order.status.not_in(["Cancelled","Pending"]),
                                           Order.created_at > datetime.utcnow() - timedelta(hours=24)).order_by(Order.id)).all()
     return [o for o in rows if o.id not in billed]
 
@@ -722,7 +733,7 @@ def predictions(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_ses
     today = (datetime.utcnow() + ist).date()
     since = datetime.utcnow() - timedelta(days=57)
     days = {}
-    for o in db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled", Order.created_at >= since)):
+    for o in db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status.not_in(["Cancelled","Pending"]), Order.created_at >= since)):
         day = (o.created_at + ist).date()
         if day >= today: continue  # today is not over yet
         sold = days.setdefault(day, {})
@@ -779,7 +790,7 @@ def save_leftover(item_id: int, data: NumberInput, cafe: Cafe = Depends(current_
 @app.get("/api/intel")
 def intelligence(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     ist, today = timedelta(hours=5, minutes=30), today_ist()
-    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled",
+    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status.not_in(["Cancelled","Pending"]),
                                             Order.created_at > datetime.utcnow() - timedelta(days=60))).all()
     sold, money, open_days = {}, {}, set()
     for o in orders:
@@ -845,7 +856,7 @@ def photo(item_id: int, db: Session = Depends(db_session)):
 @app.get("/api/dashboard")
 def dashboard(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     ist = timedelta(hours=5, minutes=30); today = today_ist()
-    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status != "Cancelled",
+    orders = db.scalars(select(Order).where(Order.cafe_id == cafe.id, Order.status.not_in(["Cancelled","Pending"]),
                         Order.created_at > datetime.utcnow() - timedelta(days=366)).order_by(Order.id.desc())).all()
     daily, hours, now, before = {}, [0] * 24, {}, {}
     for o in orders:
@@ -863,7 +874,7 @@ def dashboard(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_sessi
     active = [o for o in orders if o.status != "Served"][:3]
     return {"owner": cafe.owner_name, "cafe": cafe.name, "today": today.isoformat(), "daily": daily, "top": top, "busy": busy,
             "tables": len(tables), "active_tables": len({o.table_id for o in unbilled_orders(db, cafe.id) if o.table_id}),
-            "new_orders": sum(o.status == "New" for o in orders),
+            "new_orders": db.scalar(select(func.count()).select_from(Order).where(Order.cafe_id == cafe.id, Order.status == "Pending")),
             "open": [{"no": o.order_number, "status": o.status, "minutes": int((datetime.utcnow() - o.created_at).total_seconds() // 60),
                       "items": " + ".join(i.item_name for i in o.items)} for o in active],
             "menu": [m.name for m in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id))]}
@@ -968,3 +979,36 @@ def admin_backup(db: Session = Depends(db_session)):
     skip = ("login_sessions", "session_staff", "attempts")
     with engine.connect() as con:  # everything, including password hashes, so it can be restored
         return {t.name: [dict(r) for r in con.execute(select(t)).mappings()] for t in Base.metadata.sorted_tables if t.name not in skip}
+
+
+# Activity log (who changed what) and security headers.
+AREAS = {"menu": "menu item", "tables": "table", "orders": "order", "bills": "bill", "inventory": "stock", "staff": "staff record",
+         "expenses": "expense", "logins": "staff login", "cafe-details": "bill details", "intel": "Intelligence value", "account": "account password"}
+
+@app.middleware("http")
+async def record_and_protect(request: Request, call_next):
+    response = await call_next(request)
+    cafe_id = getattr(request.state, "cafe_id", None)
+    if cafe_id and request.method != "GET" and response.status_code < 300:
+        parts = request.url.path.strip("/").split("/")
+        area = AREAS.get(parts[1] if len(parts) > 1 else "", "data")
+        verb = {"POST": "Added", "DELETE": "Removed"}.get(request.method, "Changed")
+        note = getattr(request.state, "note", "")
+        with Session(engine) as db:
+            db.add(Activity(cafe_id=cafe_id, who=request.state.who[:140], action=f"{verb} {area} {note}".strip()[:200])); db.commit()
+    h = response.headers
+    h["X-Content-Type-Options"] = "nosniff"
+    h["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.hostname not in ("127.0.0.1", "localhost"):  # VS Code's preview shows the app in a frame
+        h["Strict-Transport-Security"] = "max-age=31536000"
+        h["X-Frame-Options"] = "DENY"
+    if not request.url.path.startswith(("/docs", "/redoc")):
+        h["Content-Security-Policy"] = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                                        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'")
+    return response
+
+@app.get("/api/activity")
+def activity(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    rows_ = db.scalars(select(Activity).where(Activity.cafe_id == cafe.id).order_by(Activity.id.desc()).limit(100))
+    return [{"at": a.created_at.isoformat() + "Z", "who": a.who, "action": a.action} for a in rows_]
