@@ -106,7 +106,7 @@ async function posTab(root) {
     };
   }
   function upiQr(amount){return `${location.origin}/qr.svg?text=${encodeURIComponent(`upi://pay?pa=${details.upi}&pn=${encodeURIComponent(cafeName)}&am=${Number(amount).toFixed(2)}&cu=INR`)}`;}
-  function share(b){const text=`${cafeName}\nBill #${b.bill_no}\n${b.items.map(i=>`${i.name} x ${i.quantity}: ₹${(i.unit_price*i.quantity).toFixed(2)}`).join('\n')}\nGST: ₹${(b.cgst+b.sgst).toFixed(2)}${b.discount?`\nDiscount: ₹${b.discount.toFixed(2)}`:''}\nTotal: ₹${b.total.toFixed(2)} (${b.method})\nThank you!`;
+  function share(b){const text=`${cafeName}\nBill #${b.bill_no}\n${b.items.map(i=>`${i.name} x ${i.quantity}: ₹${(i.unit_price*i.quantity).toFixed(2)}`).join('\n')}\nGST: ₹${(b.cgst+b.sgst).toFixed(2)}${b.discount?`\nDiscount: ₹${b.discount.toFixed(2)}`:''}\nTotal: ₹${b.total.toFixed(2)} (${b.method})\nPDF bill: ${location.origin}${b.pdf}\nThank you!`;
     return `https://wa.me/${b.phone?'91'+b.phone:''}?text=${encodeURIComponent(text)}`;}
   function popup(){const w=window.open('','_blank','width=420,height=650');if(!w)alert('Allow pop-ups to print bills.');return w;}
   function print(w,b){

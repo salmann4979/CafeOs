@@ -2,6 +2,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import segno
+from fpdf import FPDF
 from fastapi.responses import FileResponse
 from io import BytesIO
 import base64, hashlib, hmac, os, secrets, re
@@ -263,6 +264,18 @@ class CafeGst(Base):
 def gst_rate_of(db: Session, cafe_id: int) -> float:
     return db.scalar(select(CafeGst.rate).where(CafeGst.cafe_id == cafe_id)) or 0
 
+class BillLink(Base):
+    __tablename__ = "bill_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bill_id: Mapped[int] = mapped_column(Integer, unique=True)
+    token: Mapped[str] = mapped_column(String(40), unique=True)
+
+def bill_pdf_path(db: Session, bill_id: int) -> str:
+    x = db.scalar(select(BillLink).where(BillLink.bill_id == bill_id))
+    if not x:
+        x = BillLink(bill_id=bill_id, token=secrets.token_urlsafe(18)); db.add(x); db.commit()
+    return f"/bill/{x.token}.pdf"
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -393,7 +406,8 @@ def portion_of(item, portion):
     if price is None: raise HTTPException(400, f"{item.name} is not available as {portion}")
     return price, item.name if portion == "Full" else f"{item.name[:128]} ({portion})"
 def order_payload(o):
-    return {"id":o.id,"order_number":o.order_number,"table":o.table_id,"customer_name":o.customer_name,"status":o.status,"total":round(o.total,2),"created_at":o.created_at.isoformat(),"items":[{"name":i.item_name,"quantity":i.quantity,"unit_price":i.unit_price} for i in o.items]}
+    db = object_session(o)
+    return {"phone": (db.scalar(select(OrderPhone.phone).where(OrderPhone.order_id == o.id)) if db else "") or "","id":o.id,"order_number":o.order_number,"table":o.table_id,"customer_name":o.customer_name,"status":o.status,"total":round(o.total,2),"created_at":o.created_at.isoformat(),"items":[{"name":i.item_name,"quantity":i.quantity,"unit_price":i.unit_price} for i in o.items]}
 
 @app.get("/", response_class=HTMLResponse)
 def home(): return (BASE / "static" / "index.html").read_text()
@@ -601,7 +615,7 @@ def paise(value):
 def bill_payload(b):
     ids = [b.order_id, *[x.order_id for x in b.extra]]
     phone = object_session(b).scalar(select(OrderPhone.phone).where(OrderPhone.order_id.in_(ids)).limit(1))
-    return {"phone": phone or "","id": b.id, "bill_no": b.bill_no, "created_at": b.created_at.isoformat() + "Z",
+    return {"pdf": bill_pdf_path(object_session(b), b.id), "phone": phone or "","id": b.id, "bill_no": b.bill_no, "created_at": b.created_at.isoformat() + "Z",
             "customer_name": b.order.customer_name, "status": b.order.status,
             "subtotal": b.subtotal, "discount": b.discount, "gst_rate": b.gst_rate,
             "cgst": b.cgst, "sgst": b.sgst, "total": b.total, "method": b.method,
@@ -697,6 +711,7 @@ def open_tables(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_ses
         g["order_ids"].append(o.id)
         g["items"] += [f"{i.item_name} × {i.quantity}" for i in o.items]
         g["subtotal"] = round(g["subtotal"] + o.total, 2)
+        g["served"] = g.get("served", True) and o.status == "Served"
     return list(groups.values())
 
 @app.post("/api/bills/tables")
@@ -1073,3 +1088,41 @@ def public_gst(slug: str, db: Session = Depends(db_session)):
     cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
     if not cafe: raise HTTPException(404, "Cafe not found")
     return {"rate": gst_rate_of(db, cafe.id)}
+
+# Live status for the customer, and the PDF bill behind a private link.
+@app.get("/api/public/{slug}/status/{order_number}")
+def public_status(slug: str, order_number: str, db: Session = Depends(db_session)):
+    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    o = cafe and db.scalar(select(Order).where(Order.cafe_id == cafe.id, Order.order_number == order_number))
+    if not o: raise HTTPException(404, "Order not found")
+    bill = db.scalar(select(Bill).where(Bill.order_id == o.id))
+    if not bill:
+        link = db.scalar(select(BillOrder).where(BillOrder.order_id == o.id))
+        bill = db.get(Bill, link.bill_id) if link else None
+    return {"cafe": cafe.name, "status": o.status, "bill": bill_pdf_path(db, bill.id) if bill else None}
+
+@app.get("/bill/{token}.pdf")
+def bill_pdf(token: str, db: Session = Depends(db_session)):
+    link = db.scalar(select(BillLink).where(BillLink.token == token))
+    b = link and db.get(Bill, link.bill_id)
+    if not b: raise HTTPException(404, "Bill not found")
+    cafe = db.get(Cafe, b.cafe_id)
+    d = db.scalar(select(CafeDetails).where(CafeDetails.cafe_id == cafe.id))
+    clean = lambda s: str(s).encode("latin-1", "replace").decode("latin-1")
+    pdf = FPDF(format="A5"); pdf.add_page()
+    def line(text, size=10, style="", align="C"):
+        pdf.set_font("Helvetica", style, size); pdf.multi_cell(0, 6, clean(text), align=align, new_x="LMARGIN", new_y="NEXT")
+    def row(a, z, style=""):
+        pdf.set_font("Helvetica", style, 10); pdf.cell(95, 7, clean(a)[:55]); pdf.cell(0, 7, clean(z), align="R", new_x="LMARGIN", new_y="NEXT")
+    line(cafe.name, 16, "B")
+    if d:
+        for t in (d.address, d.phone, f"GSTIN: {d.gstin}" if d.gstin else ""):
+            if t: line(t)
+    line(f"Bill #{b.bill_no}   {(b.created_at + timedelta(hours=5, minutes=30)).strftime('%d-%m-%Y %I:%M %p')}")
+    for o in [b.order, *[x.order for x in b.extra]]:
+        for i in o.items: row(f"{i.item_name} x {i.quantity}", f"{i.unit_price * i.quantity:.2f}")
+    pdf.ln(2); row("Subtotal", f"{b.subtotal:.2f}")
+    if b.discount: row("Discount", f"-{b.discount:.2f}")
+    if b.gst_rate: row(f"CGST {b.gst_rate / 2:g}%", f"{b.cgst:.2f}"); row(f"SGST {b.gst_rate / 2:g}%", f"{b.sgst:.2f}")
+    row("Total (Rs.)", f"{b.total:.2f}", "B"); row("Paid by", b.method); pdf.ln(4); line("Thank you!")
+    return Response(bytes(pdf.output()), media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="bill-{b.bill_no}.pdf"'})

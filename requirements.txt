@@ -7,3 +7,4 @@ psycopg[binary]>=3.2
 python-dotenv>=1.0
 
 segno>=1.6
+fpdf2>=2.8
