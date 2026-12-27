@@ -59,6 +59,11 @@ async function posTab(root) {
     $('posClear').onclick=()=>{cart=[];discount=0;render();};
     $('tableRefresh').onclick=async()=>{tables=await api('/api/bills/tables');render();};
     root.querySelectorAll('[data-table]').forEach(el=>el.onclick=()=>preview(tables[el.dataset.table]));
+    $('dayReport').onclick=async()=>{const w=popup();if(!w)return;try{const r=await api('/api/reports/daily');const row=(k,v)=>`<tr><td>${k}</td><td align="right">${v}</td></tr>`;
+      w.document.write(`<meta charset="utf-8"><body style="font:15px Arial;padding:24px"><h2>${safe(cafeName)}</h2><p>Daily closing ${r.date}</p><table width="100%">${row('Bills',r.bills)}${row('Cash',money(r.cash))}${row('UPI',money(r.upi))}${row('GST',money(r.gst))}${row('Discount',money(r.discount))}${row('<b>Total</b>','<b>'+money(r.total)+'</b>')}</table><script>window.onload=()=>window.print()<\/script>`);w.document.close();}catch(e){w.close();alert(e.message);}};
+    if($('editDetails'))$('editDetails').onclick=async()=>{const d={};
+      for(const [k,q] of [['address','Cafe address'],['phone','Phone number'],['gstin','GSTIN (empty if not registered)'],['gst_rate','GST rate: 0, 5 or 18'],['upi','UPI ID like name@bank (optional)']]){const v=prompt(q,details[k]??'');if(v===null)return;d[k]=v;}
+      d.gst_rate=Number(d.gst_rate);try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify(d)});details=await api('/api/cafe-details');rate=details.gst_rate;render();alert('Saved');}catch(e){alert(e.message);}};
     $('posUpi').onclick=()=>{const net=cart.reduce((n,x)=>n+x.price*x.quantity,0)-discount;if(net<=0)return alert('Add items first.');
       if(!details.upi)return alert('Add your UPI ID in Bill details first.');
       const amount=net+Math.round(net*rate/2+1e-7)*2/100,w=popup();if(!w)return;
