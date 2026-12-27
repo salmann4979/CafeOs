@@ -3,8 +3,8 @@
 <script>
 const key=()=>document.getElementById('k').value;
 async function call(u,m){const r=await fetch(u,{method:m||'GET',headers:{'X-Admin-Key':key()}}),d=await r.json();if(!r.ok)throw new Error(d.detail);return d}
-async function load(){const box=document.getElementById('list');box.textContent='';for(const c of await call('/api/admin/cafes')){const p=document.createElement('p');p.textContent=`${c.name} · ${c.email} · paid until ${c.paid_until} `;
-for(const [a,t] of [['extend','+30 days'],['block','Block'],['reset','Reset password']]){const b=document.createElement('button');b.textContent=t;b.onclick=async()=>{if(!confirm(t+' for '+c.name+'?'))return;try{const d=await call(`/api/admin/cafes/${c.id}/${a}`,'POST');if(a==='reset')prompt('Send this to the owner',d.message);load()}catch(e){alert(e.message)}};p.append(b,' ')}box.append(p)}}
+async function load(){const box=document.getElementById('list');const list=await call('/api/admin/cafes');box.textContent='';for(const c of list){const p=document.createElement('p');p.textContent=`${c.name} · ${c.email} · ${c.paid_until==='2000-01-01'?'WAITING FOR APPROVAL':'paid until '+c.paid_until} `;
+for(const [a,t] of [...(c.paid_until==='2000-01-01'?[['approve','Approve']]:[]),['extend','+30 days'],['block','Block'],['reset','Reset password']]){const b=document.createElement('button');b.textContent=t;b.onclick=async()=>{if(!confirm(t+' for '+c.name+'?'))return;try{const d=await call(`/api/admin/cafes/${c.id}/${a}`,'POST');if(a==='reset')prompt('Send this to the owner',d.message);load()}catch(e){alert(e.message)}};p.append(b,' ')}box.append(p)}}
 document.getElementById('go').onclick=()=>load().catch(e=>alert(e.message));
 document.getElementById('bk').onclick=async()=>{try{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(await call('/api/admin/backup'))]));a.download='cafeos-backup.json';a.click()}catch(e){alert(e.message)}};
 </script>
