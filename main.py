@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, String, Integer, DateTime, ForeignKey, Float, Boolean, Text, UniqueConstraint, select, func
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker, Session, relationship
+from sqlalchemy.orm import object_session, DeclarativeBase, Mapped, mapped_column, sessionmaker, Session, relationship
 
 BASE = Path(__file__).resolve().parent
 load_dotenv(BASE / ".env")
@@ -238,6 +238,22 @@ class Activity(Base):
     action: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
+class CafeUpi(Base):
+    __tablename__ = "cafe_upi"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(Integer, unique=True)
+    upi_id: Mapped[str] = mapped_column(String(80))
+
+class OrderPhone(Base):
+    __tablename__ = "order_phones"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(Integer, unique=True)
+    phone: Mapped[str] = mapped_column(String(10))
+
+def clean_phone(value: str) -> str:
+    digits = re.sub(r"\D", "", value or "")[-10:]
+    return digits if len(digits) == 10 else ""
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -268,6 +284,7 @@ class OrderLine(BaseModel):
 class PublicOrderInput(BaseModel):
     table_id: int | None = None
     customer_name: str = "Guest"
+    phone: str = Field(default="", max_length=20)
     items: list[OrderLine] = Field(min_length=1)
 class StatusInput(BaseModel):
     status: str
@@ -307,9 +324,9 @@ def slugify(value: str) -> str:
     return slug or "my-cafe"
 # What staff may call. Anything not listed here is owner-only.
 ROLE_ACCESS = {
-    "cashier": [("GET", r"/api/auth/me"), ("GET", r"/api/menu"), ("GET|POST", r"/api/bills(/.*)?"), ("GET", r"/api/cafe-details"), ("GET", r"/api/reports/daily"),
+    "cashier": [("GET", r"/api/auth/me"), ("GET", r"/api/menu"), ("GET|POST", r"/api/bills(/.*)?"), ("GET|PATCH", r"/api/soldout(/\d+)?"), ("GET", r"/api/cafe-details"), ("GET", r"/api/reports/daily"),
                 ("GET", r"/api/orders"), ("PATCH", r"/api/orders/\d+/status")],
-    "kitchen": [("GET", r"/api/auth/me"), ("GET", r"/api/kitchen/summary"), ("PATCH", r"/api/orders/\d+/status")],
+    "kitchen": [("GET", r"/api/auth/me"), ("GET", r"/api/kitchen/summary"), ("GET|PATCH", r"/api/soldout(/\d+)?"), ("PATCH", r"/api/orders/\d+/status")],
 }
 def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
@@ -483,6 +500,7 @@ def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
     order=Order(cafe_id=cafe.id,table_id=data.table_id,order_number="C"+secrets.token_hex(3).upper(),customer_name=data.customer_name.strip()[:100] or "Guest",status="Pending",total=round(total,2))
     db.add(order); db.flush()
     for item,label,price,qty in items: db.add(OrderItem(order_id=order.id,menu_item_id=item.id,item_name=label,quantity=qty,unit_price=price))
+    if clean_phone(data.phone): db.add(OrderPhone(order_id=order.id, phone=clean_phone(data.phone)))
     db.commit(); db.refresh(order)
     return {"message":"Order placed","order":order_payload(order)}
 
@@ -561,6 +579,7 @@ def analytics(cafe:Cafe=Depends(current_cafe),db:Session=Depends(db_session)):
 
 # POS billing. Prices and tax are always calculated here, never trusted from the browser.
 class BillInput(BaseModel):
+    phone: str = Field(default="", max_length=20)
     items: list[OrderLine] = Field(min_length=1)
     customer_name: str = "Guest"
     discount: float = Field(default=0, ge=0)
@@ -571,7 +590,9 @@ def paise(value):
     return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 def bill_payload(b):
-    return {"id": b.id, "bill_no": b.bill_no, "created_at": b.created_at.isoformat() + "Z",
+    ids = [b.order_id, *[x.order_id for x in b.extra]]
+    phone = object_session(b).scalar(select(OrderPhone.phone).where(OrderPhone.order_id.in_(ids)).limit(1))
+    return {"phone": phone or "","id": b.id, "bill_no": b.bill_no, "created_at": b.created_at.isoformat() + "Z",
             "customer_name": b.order.customer_name, "status": b.order.status,
             "subtotal": b.subtotal, "discount": b.discount, "gst_rate": b.gst_rate,
             "cgst": b.cgst, "sgst": b.sgst, "total": b.total, "method": b.method,
@@ -602,7 +623,9 @@ def create_bill(data: BillInput, cafe: Cafe = Depends(current_cafe), db: Session
     bill_no = (db.scalar(select(func.max(Bill.bill_no)).where(Bill.cafe_id == cafe.id)) or 0) + 1
     bill = Bill(cafe_id=cafe.id, order=order, bill_no=bill_no, subtotal=float(subtotal), discount=float(discount),
                 gst_rate=data.gst_rate, cgst=float(half), sgst=float(half), total=float(total), method=data.method)
-    db.add(bill); db.commit(); db.refresh(bill)
+    db.add(bill); db.flush()
+    if clean_phone(data.phone): db.add(OrderPhone(order_id=order.id, phone=clean_phone(data.phone)))
+    db.commit(); db.refresh(bill)
     return bill_payload(bill)
 
 @app.get("/api/bills")
@@ -698,17 +721,23 @@ class CafeDetailsInput(BaseModel):
     address: str = Field(default="", max_length=200)
     phone: str = Field(default="", max_length=20)
     gstin: str = ""
+    upi: str = Field(default="", max_length=80)
 
 @app.get("/api/cafe-details")
 def get_details(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     x = db.scalar(select(CafeDetails).where(CafeDetails.cafe_id == cafe.id))
-    return {"address": x.address if x else "", "phone": x.phone if x else "", "gstin": x.gstin if x else ""}
+    u = db.scalar(select(CafeUpi).where(CafeUpi.cafe_id == cafe.id))
+    return {"upi": u.upi_id if u else "", "address": x.address if x else "", "phone": x.phone if x else "", "gstin": x.gstin if x else ""}
 
 @app.put("/api/cafe-details")
 def save_details(data: CafeDetailsInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     gstin = data.gstin.strip().upper()
     if gstin and not re.fullmatch(r"[0-9A-Z]{15}", gstin): raise HTTPException(422, "GSTIN must be 15 letters and numbers")
     x = db.scalar(select(CafeDetails).where(CafeDetails.cafe_id == cafe.id)) or CafeDetails(cafe_id=cafe.id)
+    upi = data.upi.strip()
+    if upi and not re.fullmatch(r"[\w.\-]+@[\w.\-]+", upi): raise HTTPException(422, "Enter a valid UPI ID, like name@bank")
+    u = db.scalar(select(CafeUpi).where(CafeUpi.cafe_id == cafe.id)) or CafeUpi(cafe_id=cafe.id)
+    u.upi_id = upi; db.add(u)
     x.address, x.phone, x.gstin = data.address.strip(), data.phone.strip(), gstin
     db.add(x); db.commit()
     return {"message": "Saved"}
@@ -1012,3 +1041,15 @@ async def record_and_protect(request: Request, call_next):
 def activity(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     rows_ = db.scalars(select(Activity).where(Activity.cafe_id == cafe.id).order_by(Activity.id.desc()).limit(100))
     return [{"at": a.created_at.isoformat() + "Z", "who": a.who, "action": a.action} for a in rows_]
+
+# Sold out: kitchen or counter can switch an item off without editing the menu.
+@app.get("/api/soldout")
+def soldout_list(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    return [{"id": x.id, "name": x.name, "available": x.available} for x in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe.id).order_by(MenuItem.name))]
+
+@app.patch("/api/soldout/{item_id}")
+def soldout_toggle(item_id: int, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    x = db.scalar(select(MenuItem).where(MenuItem.id == item_id, MenuItem.cafe_id == cafe.id))
+    if not x: raise HTTPException(404, "Menu item not found")
+    x.available = not x.available; db.commit()
+    return {"available": x.available}

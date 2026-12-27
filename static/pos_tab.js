@@ -36,6 +36,8 @@ async function posTab(root) {
           <div style="display:grid;gap:7px;margin:14px 0"><div style="display:flex;justify-content:space-between"><span>Subtotal</span><b>${money(t.subtotal)}</b></div><div style="display:flex;justify-content:space-between"><span>Discount</span><b>−${money(t.discountAmount)}</b></div><div style="display:flex;justify-content:space-between"><span>GST (${rate}%)</span><b>${money(t.tax)}</b></div><div style="display:flex;justify-content:space-between;font-size:1.15em"><b>Total</b><b>${money(t.total)}</b></div></div>
           <label style="display:block;margin-bottom:12px">GST rate<select id="posRate" style="width:100%;padding:11px;margin-top:5px">${[0,5,18].map(r=>`<option value="${r}" ${r===rate?'selected':''}>${r}%</option>`).join('')}</select></label>
           <label style="display:block;margin-bottom:12px">Customer name (optional)<input id="posCustomer" maxlength="100" value="${safe(customer)}" style="width:100%;padding:11px;margin-top:5px"></label>
+          <label style="display:block;margin-bottom:12px">Customer mobile (optional)<input id="posPhone" type="tel" maxlength="10" style="width:100%;padding:11px;margin-top:5px"></label>
+          <button class="small-btn" id="posUpi" style="margin-bottom:8px">Show UPI QR</button>
           <label style="display:block;margin-bottom:12px">Payment method<select id="posPayment" style="width:100%;padding:11px;margin-top:5px">${['Cash','UPI'].map(m=>`<option ${m===method?'selected':''}>${m}</option>`).join('')}</select></label>
           <button class="primary" id="posSave" ${cart.length?'':'disabled'}>Payment received · Save &amp; print</button>
           <button class="small-btn" id="posClear" style="margin-left:8px" ${cart.length?'':'disabled'}>Clear cart</button>
@@ -80,8 +82,13 @@ async function posTab(root) {
       const address=prompt('Café address',details.address);if(address===null)return;
       const phone=prompt('Phone number',details.phone);if(phone===null)return;
       const gstin=prompt('GSTIN (leave empty if not registered)',details.gstin);if(gstin===null)return;
-      try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify({address,phone,gstin})});details=await api('/api/cafe-details');alert('Saved');}catch(err){alert(err.message);}
+      const upi=prompt('UPI ID for payment QR, like name@bank (optional)',details.upi||'');if(upi===null)return;
+      try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify({address,phone,gstin,upi})});details=await api('/api/cafe-details');alert('Saved');}catch(err){alert(err.message);}
     };
+    $('posUpi').onclick=()=>{const net=cart.reduce((n,x)=>n+x.price*x.quantity,0)-discount;if(net<=0)return alert('Add items first.');
+      if(!details.upi)return alert('Add your UPI ID in Bill details first.');
+      const amount=net+Math.round(net*rate/2+1e-7)*2/100,w=popup();if(!w)return;
+      w.document.write(`<meta charset="utf-8"><body style="font:18px Arial;text-align:center;padding:20px"><h2>Pay ${money(amount)}</h2><img width="280" src="${upiQr(amount)}"><p>Scan with any UPI app</p></body>`);w.document.close();};
     $('posRate').onchange=e=>{rate=Number(e.target.value);render();};
     $('posPayment').onchange=e=>{method=e.target.value;};
     $('posCustomer').oninput=e=>{customer=e.target.value;};
@@ -90,16 +97,19 @@ async function posTab(root) {
       const button=$('posSave');button.disabled=true;
       const w=popup(); // must open during the click, or the browser blocks it
       try{
-        const bill=await api('/api/bills',{method:'POST',body:JSON.stringify({items:cart.map(x=>({menu_item_id:x.id,portion:x.portion,quantity:x.quantity})),customer_name:customer||'Guest',discount,gst_rate:rate,method})});
+        const bill=await api('/api/bills',{method:'POST',body:JSON.stringify({items:cart.map(x=>({menu_item_id:x.id,portion:x.portion,quantity:x.quantity})),customer_name:customer||'Guest',phone:($('posPhone')||{}).value||'',discount,gst_rate:rate,method})});
         if(w)print(w,bill);else alert('Bill #'+bill.bill_no+' saved. Allow pop-ups, then use Reprint.');
         cart=[];discount=0;customer='';bills=[bill,...bills].slice(0,20);render();
       }catch(err){if(w)w.close();alert(err.message);button.disabled=false;}
     };
   }
+  function upiQr(amount){return `${location.origin}/qr.svg?text=${encodeURIComponent(`upi://pay?pa=${details.upi}&pn=${encodeURIComponent(cafeName)}&am=${Number(amount).toFixed(2)}&cu=INR`)}`;}
+  function share(b){const text=`${cafeName}\nBill #${b.bill_no}\n${b.items.map(i=>`${i.name} x ${i.quantity}: ₹${(i.unit_price*i.quantity).toFixed(2)}`).join('\n')}\nGST: ₹${(b.cgst+b.sgst).toFixed(2)}${b.discount?`\nDiscount: ₹${b.discount.toFixed(2)}`:''}\nTotal: ₹${b.total.toFixed(2)} (${b.method})\nThank you!`;
+    return `https://wa.me/${b.phone?'91'+b.phone:''}?text=${encodeURIComponent(text)}`;}
   function popup(){const w=window.open('','_blank','width=420,height=650');if(!w)alert('Allow pop-ups to print bills.');return w;}
   function print(w,b){
     const row=(k,v)=>`<tr><td>${k}</td><td style="text-align:right">${v}</td></tr>`;
-    w.document.write(`<html><head><meta charset="utf-8"><title>Bill #${b.bill_no}</title><style>body{font:14px Arial;padding:24px}h2,p{text-align:center}table{width:100%;border-collapse:collapse;border-top:1px dashed #888}td{padding:5px 0}</style></head><body><h2>${safe(cafeName)}</h2><p>${[details.address,details.phone,details.gstin&&'GSTIN: '+details.gstin].filter(Boolean).map(safe).join('<br>')}</p><p>Bill #${b.bill_no} · ${new Date(b.created_at).toLocaleString('en-IN')}<br>${safe(b.customer_name)}${b.status==='Cancelled'?'<br><b>CANCELLED</b>':''}</p><table>${b.items.map(i=>row(`${safe(i.name)} × ${i.quantity}`,money(i.unit_price*i.quantity))).join('')}</table><table>${row('Subtotal',money(b.subtotal))}${row('Discount','−'+money(b.discount))}${row(`CGST ${b.gst_rate/2}%`,money(b.cgst))}${row(`SGST ${b.gst_rate/2}%`,money(b.sgst))}${row('<b>Total</b>','<b>'+money(b.total)+'</b>')}${row('Paid by',b.method)}</table><p>Thank you!</p><script>window.onload=()=>window.print()<\/script></body></html>`);
+    w.document.write(`<html><head><meta charset="utf-8"><title>Bill #${b.bill_no}</title><style>body{font:14px Arial;padding:24px}h2,p{text-align:center}table{width:100%;border-collapse:collapse;border-top:1px dashed #888}td{padding:5px 0}</style></head><body><h2>${safe(cafeName)}</h2><p>${[details.address,details.phone,details.gstin&&'GSTIN: '+details.gstin].filter(Boolean).map(safe).join('<br>')}</p><p>Bill #${b.bill_no} · ${new Date(b.created_at).toLocaleString('en-IN')}<br>${safe(b.customer_name)}${b.status==='Cancelled'?'<br><b>CANCELLED</b>':''}</p><table>${b.items.map(i=>row(`${safe(i.name)} × ${i.quantity}`,money(i.unit_price*i.quantity))).join('')}</table><table>${row('Subtotal',money(b.subtotal))}${row('Discount','−'+money(b.discount))}${row(`CGST ${b.gst_rate/2}%`,money(b.cgst))}${row(`SGST ${b.gst_rate/2}%`,money(b.sgst))}${row('<b>Total</b>','<b>'+money(b.total)+'</b>')}${row('Paid by',b.method)}</table>${details.upi&&b.method==='UPI'?`<p><img width="160" src="${upiQr(b.total)}"><br>UPI: ${safe(details.upi)}</p>`:''}<p>Thank you!</p><style>@media print{.wa{display:none}}</style><p class="wa"><a href="${share(b)}" target="_blank">Send bill on WhatsApp</a></p><script>window.onload=()=>window.print()<\/script></body></html>`);
     w.document.close();
   }
   render();
