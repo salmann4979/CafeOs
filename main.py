@@ -254,6 +254,15 @@ def clean_phone(value: str) -> str:
     digits = re.sub(r"\D", "", value or "")[-10:]
     return digits if len(digits) == 10 else ""
 
+class CafeGst(Base):
+    __tablename__ = "cafe_gst"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(Integer, unique=True)
+    rate: Mapped[float] = mapped_column(Float, default=0)
+
+def gst_rate_of(db: Session, cafe_id: int) -> float:
+    return db.scalar(select(CafeGst.rate).where(CafeGst.cafe_id == cafe_id)) or 0
+
 Base.metadata.create_all(engine)
 app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
@@ -722,12 +731,13 @@ class CafeDetailsInput(BaseModel):
     phone: str = Field(default="", max_length=20)
     gstin: str = ""
     upi: str = Field(default="", max_length=80)
+    gst_rate: float | None = None
 
 @app.get("/api/cafe-details")
 def get_details(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     x = db.scalar(select(CafeDetails).where(CafeDetails.cafe_id == cafe.id))
     u = db.scalar(select(CafeUpi).where(CafeUpi.cafe_id == cafe.id))
-    return {"upi": u.upi_id if u else "", "address": x.address if x else "", "phone": x.phone if x else "", "gstin": x.gstin if x else ""}
+    return {"gst_rate": gst_rate_of(db, cafe.id), "upi": u.upi_id if u else "", "address": x.address if x else "", "phone": x.phone if x else "", "gstin": x.gstin if x else ""}
 
 @app.put("/api/cafe-details")
 def save_details(data: CafeDetailsInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
@@ -738,6 +748,10 @@ def save_details(data: CafeDetailsInput, cafe: Cafe = Depends(current_cafe), db:
     if upi and not re.fullmatch(r"[\w.\-]+@[\w.\-]+", upi): raise HTTPException(422, "Enter a valid UPI ID, like name@bank")
     u = db.scalar(select(CafeUpi).where(CafeUpi.cafe_id == cafe.id)) or CafeUpi(cafe_id=cafe.id)
     u.upi_id = upi; db.add(u)
+    if data.gst_rate is not None:
+        if data.gst_rate not in {0, 5, 18}: raise HTTPException(422, "GST rate must be 0, 5 or 18")
+        g = db.scalar(select(CafeGst).where(CafeGst.cafe_id == cafe.id)) or CafeGst(cafe_id=cafe.id)
+        g.rate = data.gst_rate; db.add(g)
     x.address, x.phone, x.gstin = data.address.strip(), data.phone.strip(), gstin
     db.add(x); db.commit()
     return {"message": "Saved"}
@@ -1053,3 +1067,9 @@ def soldout_toggle(item_id: int, cafe: Cafe = Depends(current_cafe), db: Session
     if not x: raise HTTPException(404, "Menu item not found")
     x.available = not x.available; db.commit()
     return {"available": x.available}
+
+@app.get("/api/public/{slug}/gst")
+def public_gst(slug: str, db: Session = Depends(db_session)):
+    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    if not cafe: raise HTTPException(404, "Cafe not found")
+    return {"rate": gst_rate_of(db, cafe.id)}

@@ -9,6 +9,7 @@ async function posTab(root) {
   let bills = await api('/api/bills');
   let tables = await api('/api/bills/tables');
   let details = await api('/api/cafe-details');
+  rate = details.gst_rate;
   const owner = (JSON.parse(localStorage.getItem('cafeos_cafe')||'{}').role||'owner')==='owner';
   const money = n => '₹' + Number(n).toLocaleString('en-IN', {minimumFractionDigits:2, maximumFractionDigits:2});
   const categories = ['All', ...new Set(items.map(x => x.category || 'General'))];
@@ -82,8 +83,9 @@ async function posTab(root) {
       const address=prompt('Café address',details.address);if(address===null)return;
       const phone=prompt('Phone number',details.phone);if(phone===null)return;
       const gstin=prompt('GSTIN (leave empty if not registered)',details.gstin);if(gstin===null)return;
+      const gstNew=prompt('Your registered GST rate: 0, 5 or 18 (0 if not registered)',details.gst_rate);if(gstNew===null)return;
       const upi=prompt('UPI ID for payment QR, like name@bank (optional)',details.upi||'');if(upi===null)return;
-      try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify({address,phone,gstin,upi})});details=await api('/api/cafe-details');alert('Saved');}catch(err){alert(err.message);}
+      try{await api('/api/cafe-details',{method:'PUT',body:JSON.stringify({address,phone,gstin,upi,gst_rate:Number(gstNew)})});details=await api('/api/cafe-details');rate=details.gst_rate;render();alert('Saved');}catch(err){alert(err.message);}
     };
     $('posUpi').onclick=()=>{const net=cart.reduce((n,x)=>n+x.price*x.quantity,0)-discount;if(net<=0)return alert('Add items first.');
       if(!details.upi)return alert('Add your UPI ID in Bill details first.');
