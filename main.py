@@ -1,3 +1,5 @@
+import smtplib
+from email.message import EmailMessage
 from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -1005,6 +1007,8 @@ def admin(request: Request, db: Session = Depends(db_session)):
     check_limit(db, key, 5, 15, "Too many wrong attempts")
     if not hmac.compare_digest(secret.encode(), given.encode()):
         db.add(Attempt(key=key)); db.commit(); raise HTTPException(401, "Wrong admin key")
+    if request.url.path not in ("/api/admin/otp", "/api/admin/verify") and not admin_code(db, "session", request.headers.get("x-admin-session", "")):
+        raise HTTPException(401, "OTP sign-in needed")
 
 @app.get("/admin")
 def admin_page(): return FileResponse(BASE / "static" / "admin.html")
@@ -1127,3 +1131,43 @@ def bill_pdf(token: str, db: Session = Depends(db_session)):
     if b.gst_rate: row(f"CGST {b.gst_rate / 2:g}%", f"{b.cgst:.2f}"); row(f"SGST {b.gst_rate / 2:g}%", f"{b.sgst:.2f}")
     row("Total (Rs.)", f"{b.total:.2f}", "B"); row("Paid by", b.method); pdf.ln(4); line("Thank you!")
     return Response(bytes(pdf.output()), media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="bill-{b.bill_no}.pdf"'})
+
+
+# Admin two-step verification: a 6 digit code by email, then a 1 hour session.
+class AdminCode(Base):
+    __tablename__ = "admin_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    digest: Mapped[str] = mapped_column(String(64), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+AdminCode.__table__.create(engine, checkfirst=True)
+
+def admin_code(db, kind, value):
+    return db.scalar(select(AdminCode).where(AdminCode.kind == kind, AdminCode.digest == token_digest(kind + value), AdminCode.expires_at > datetime.utcnow()))
+
+@app.post("/api/admin/otp", dependencies=[Depends(admin)])
+def admin_send_otp(db: Session = Depends(db_session)):
+    user, password = os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASS", "").replace(" ", "")
+    if not user or not password: raise HTTPException(503, "Set SMTP_USER and SMTP_PASS first")
+    check_limit(db, limit_key("otp"), 3, 10, "Too many codes sent. Wait 10 minutes.")
+    code = f"{secrets.randbelow(1000000):06d}"
+    mail = EmailMessage(); mail["From"] = user; mail["To"] = os.getenv("ADMIN_EMAIL", user); mail["Subject"] = "CafeOS admin code"
+    mail.set_content(f"Your CafeOS admin code is {code}. It works for 5 minutes. If you did not ask for it, change your ADMIN_KEY.")
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as s:
+            s.login(user, password); s.send_message(mail)
+    except Exception:
+        raise HTTPException(502, "Could not send the email. Check SMTP_USER and SMTP_PASS.")
+    for x in db.scalars(select(AdminCode).where((AdminCode.kind == "otp") | (AdminCode.expires_at < datetime.utcnow()))): db.delete(x)
+    db.add_all([AdminCode(kind="otp", digest=token_digest("otp" + code), expires_at=datetime.utcnow() + timedelta(minutes=5)), Attempt(key=limit_key("otp"))]); db.commit()
+    return {"message": "Code sent"}
+
+@app.post("/api/admin/verify", dependencies=[Depends(admin)])
+def admin_verify(code: str, db: Session = Depends(db_session)):
+    check_limit(db, limit_key("otp-try"), 5, 10, "Too many wrong codes. Wait 10 minutes.")
+    x = admin_code(db, "otp", code.strip())
+    if not x:
+        db.add(Attempt(key=limit_key("otp-try"))); db.commit(); raise HTTPException(401, "Wrong or expired code")
+    db.delete(x); session = secrets.token_urlsafe(32)
+    db.add(AdminCode(kind="session", digest=token_digest("session" + session), expires_at=datetime.utcnow() + timedelta(hours=1))); db.commit()
+    return {"session": session}
