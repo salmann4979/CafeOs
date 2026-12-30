@@ -919,7 +919,7 @@ def save_photo(item_id: int, body: PhotoInput, cafe: Cafe = Depends(current_cafe
 def photo(item_id: int, db: Session = Depends(db_session)):
     x = db.scalar(select(ItemPhoto).join(MenuItem, MenuItem.id == ItemPhoto.menu_item_id).where(MenuItem.id == item_id))
     if not x: return Response(status_code=204)
-    return Response(base64.b64decode(x.data), media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+    return Response(base64.b64decode(x.data), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 # Dashboard numbers, all from this cafe's own records. Owner only.
 @app.get("/api/dashboard")
@@ -1071,7 +1071,7 @@ async def record_and_protect(request: Request, call_next):
     h["X-Content-Type-Options"] = "nosniff"
     h["Referrer-Policy"] = "strict-origin-when-cross-origin"
     h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    h["Cache-Control"] = "no-cache" if request.url.path.startswith(("/static/", "/photo/")) else "no-store"
+    h["Cache-Control"] = "no-store"
     local = request.url.hostname in ("127.0.0.1", "localhost")  # VS Code preview uses a frame
     policy = ("default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
               "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")
