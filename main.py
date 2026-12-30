@@ -12,7 +12,7 @@ import base64, hashlib, hmac, os, secrets, re
 from dotenv import load_dotenv
 
 from fastapi import Response, FastAPI, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
@@ -1058,7 +1058,27 @@ AREAS = {"menu": "menu item", "tables": "table", "orders": "order", "bills": "bi
 
 @app.middleware("http")
 async def record_and_protect(request: Request, call_next):
-    response = await call_next(request)
+    safe_methods = {"GET", "HEAD", "OPTIONS", "TRACE"}
+    csrf_cookie = request.cookies.get("cafeos_csrf", "")
+    valid_token = re.fullmatch(r"[A-Za-z0-9_-]{43}", csrf_cookie) is not None
+    response = None
+    if request.method not in safe_methods:
+        submitted = request.headers.get("x-csrf-token", "")
+        if not valid_token or not re.fullmatch(r"[A-Za-z0-9_-]{43}", submitted) or not hmac.compare_digest(csrf_cookie, submitted):
+            response = JSONResponse({"detail": "CSRF token missing or invalid"}, status_code=403)
+    if response is None:
+        response = await call_next(request)
+
+    if not valid_token and request.method == "GET" and (request.url.path == "/" or request.url.path == "/admin" or request.url.path.startswith("/c/")):
+        response.set_cookie(
+            "cafeos_csrf",
+            secrets.token_urlsafe(32),
+            max_age=604800,
+            path="/",
+            secure=request.url.scheme == "https",
+            httponly=False,
+            samesite="lax",
+        )
     cafe_id = getattr(request.state, "cafe_id", None)
     if cafe_id and request.method != "GET" and response.status_code < 300:
         parts = request.url.path.strip("/").split("/")
