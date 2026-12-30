@@ -309,7 +309,7 @@ class PublicOrderInput(BaseModel):
     table_id: int | None = None
     customer_name: str = "Guest"
     phone: str = Field(default="", max_length=20)
-    items: list[OrderLine] = Field(min_length=1)
+    items: list[OrderLine] = Field(min_length=1, max_length=50)
 class StatusInput(BaseModel):
     status: str
 
@@ -514,7 +514,11 @@ def public_menu_data(slug:str,db:Session=Depends(db_session)):
     tables=db.scalars(select(CafeTable).where(CafeTable.cafe_id==cafe.id)).all()
     return {"cafe":cafe.name,"items":[item_payload(x) for x in items],"tables":[{"id":t.id,"label":t.label} for t in tables]}
 @app.post("/api/public/{slug}/orders")
-def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
+def place_order(slug:str,data:PublicOrderInput,request:Request,db:Session=Depends(db_session)):
+    # stop one device flooding the kitchen; the whole cafe Wi-Fi shares one IP, so keep it generous
+    order_key = limit_key("public-order", client_ip(request), slug)
+    check_limit(db, order_key, 30, 10, "Too many orders at once. Please order at the counter.")
+    db.add(Attempt(key=order_key)); db.commit()
     shop = db.scalar(select(Cafe).where(Cafe.slug == slug))
     if shop and paid_until(db, shop.id) < today_ist().isoformat(): raise HTTPException(402, "Online ordering is not available now. Please order at the counter.")
     if not data.table_id and not data.customer_name.startswith("Takeaway"): data.customer_name=f"Takeaway: {data.customer_name}"[:100]
