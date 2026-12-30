@@ -6,7 +6,7 @@ new MutationObserver(()=>{
   b.onclick=async()=>{const root=$('workspaceContent');try{const a=await api('/api/account');
     root.innerHTML=`<h3>Account</h3><p>${escapeHtml(a.email)}<br>Subscription valid until <b>${a.paid_until}</b></p>
     <h4>Change password</h4><p><input type="password" id="pwOld" placeholder="Current password"> <input type="password" id="pwNew" placeholder="New password (8+)"> <button class="primary" id="pwSave">Change</button></p>
-    <p><button class="small-btn" id="bkGet">Download my data</button></p><h4>Activity log</h4><div id="actLog" style="max-height:320px;overflow:auto">Loading…</div>
+    <p><button class="small-btn" id="bkGet">Download my data</button></p><h4>Activity log</h4><div id="actLog" class="cx5f8400ad">Loading…</div>
     <p><a href="/static/terms.html" target="_blank">Terms</a> · <a href="/static/privacy.html" target="_blank">Privacy</a></p>`;
     $('pwSave').onclick=async()=>{try{await api('/api/account/password',{method:'POST',body:JSON.stringify({current:$('pwOld').value,new:$('pwNew').value})});alert('Password changed');$('pwOld').value=$('pwNew').value=''}catch(e){alert(e.message)}};
     api('/api/activity').then(list=>{$('actLog').innerHTML=list.map(x=>`<p>${new Date(x.at).toLocaleString('en-IN')} · <b>${escapeHtml(x.who)}</b> · ${escapeHtml(x.action)}</p>`).join('')||'Nothing yet.'});

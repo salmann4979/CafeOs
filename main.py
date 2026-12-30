@@ -279,18 +279,18 @@ def bill_pdf_path(db: Session, bill_id: int) -> str:
     return f"/bill/{x.token}.pdf"
 
 Base.metadata.create_all(engine)
-app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management")
+app = FastAPI(title="CafeOS API", version="1.0.0", description="CafeOS café management", docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 bearer = HTTPBearer(auto_error=False)
 
 class RegisterInput(BaseModel):
     cafe_name: str
     owner_name: str
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
 class LoginInput(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=128)
 class MenuInput(BaseModel):
     name: str = Field(min_length=2, max_length=140)
     description: str = ""
@@ -334,15 +334,18 @@ def db_session():
     db = SessionLocal()
     try: yield db
     finally: db.close()
-def hash_password(password: str, salt: bytes | None = None) -> str:
+def hash_password(password: str, salt: bytes | None = None, rounds: int = 600_000) -> str:
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 240_000)
-    return salt.hex() + "$" + digest.hex()
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, rounds)
+    return f"{rounds}${salt.hex()}${digest.hex()}"
 def verify_password(password: str, stored: str) -> bool:
     try:
-        salt_hex, digest_hex = stored.split("$", 1)
-        return hmac.compare_digest(hash_password(password, bytes.fromhex(salt_hex)).split("$",1)[1], digest_hex)
-    except Exception: return False
+        parts = stored.split("$")
+        rounds = int(parts[0]) if len(parts) == 3 else 240_000  # old accounts keep working
+        fresh = hash_password(password, bytes.fromhex(parts[-2]), rounds).split("$")[-1]
+        return hmac.compare_digest(fresh, parts[-1])
+    except (ValueError, IndexError):
+        return False
 def slugify(value: str) -> str:
     slug = "-".join("".join(c.lower() if c.isalnum() else " " for c in value).split())[:120]
     return slug or "my-cafe"
@@ -414,7 +417,10 @@ def order_payload(o):
 @app.get("/", response_class=HTMLResponse)
 def home(): return (BASE / "static" / "index.html").read_text()
 @app.post("/api/auth/register")
-def register(data: RegisterInput, db: Session = Depends(db_session)):
+def register(data: RegisterInput, request: Request, db: Session = Depends(db_session)):
+    signup_key = limit_key("signup", client_ip(request))
+    check_limit(db, signup_key, 5, 60, "Too many sign-ups from this network. Try again later.")
+    db.add(Attempt(key=signup_key)); db.commit()
     cafe_name, owner, email = data.cafe_name.strip(), data.owner_name.strip(), data.email.lower().strip()
     if len(cafe_name)<2 or len(owner)<2: raise HTTPException(422,"Please enter valid names")
     if "@" not in email or "." not in email.split("@")[-1]: raise HTTPException(422,"Please enter a valid email address")
@@ -522,7 +528,7 @@ def place_order(slug:str,data:PublicOrderInput,db:Session=Depends(db_session)):
         item=db.scalar(select(MenuItem).where(MenuItem.id==line.menu_item_id,MenuItem.cafe_id==cafe.id,MenuItem.available==True))
         if not item: raise HTTPException(400,"One or more menu items are unavailable")
         price,label=portion_of(item,line.portion); items.append((item,label,price,line.quantity)); total+=price*line.quantity
-    order=Order(cafe_id=cafe.id,table_id=data.table_id,order_number="C"+secrets.token_hex(3).upper(),customer_name=data.customer_name.strip()[:100] or "Guest",status="Pending",total=round(total,2))
+    order=Order(cafe_id=cafe.id,table_id=data.table_id,order_number="C"+secrets.token_hex(8).upper(),customer_name=data.customer_name.strip()[:100] or "Guest",status="Pending",total=round(total,2))
     db.add(order); db.flush()
     for item,label,price,qty in items: db.add(OrderItem(order_id=order.id,menu_item_id=item.id,item_name=label,quantity=qty,unit_price=price))
     if clean_phone(data.phone): db.add(OrderPhone(order_id=order.id, phone=clean_phone(data.phone)))
@@ -642,7 +648,7 @@ def create_bill(data: BillInput, cafe: Cafe = Depends(current_cafe), db: Session
     taxable = subtotal - discount
     half = paise(taxable * Decimal(str(data.gst_rate)) / 200)
     total = taxable + half * 2
-    order = Order(cafe_id=cafe.id, order_number="P" + secrets.token_hex(3).upper(),
+    order = Order(cafe_id=cafe.id, order_number="P" + secrets.token_hex(8).upper(),
                   customer_name=data.customer_name.strip()[:100] or "Guest", status="New", total=float(total))
     order.items = [OrderItem(menu_item_id=i.id, item_name=label, quantity=q, unit_price=price) for i, label, price, q in lines]
     bill_no = (db.scalar(select(func.max(Bill.bill_no)).where(Bill.cafe_id == cafe.id)) or 0) + 1
@@ -824,7 +830,9 @@ def own_item(db, cafe, item_id):
         raise HTTPException(404, "Menu item not found")
 
 @app.get("/qr.svg")
-def qr_svg(text: str):
+def qr_svg(text: str, request: Request):
+    if not (text.startswith("upi://pay?") or re.match(r"https?://" + re.escape(request.url.netloc) + "/", text)):
+        raise HTTPException(422, "Invalid QR text")
     if not 0 < len(text) <= 300: raise HTTPException(422, "Invalid QR text")
     out = BytesIO()
     segno.make(text, error="m").save(out, kind="svg", scale=8, border=3, light="white")
@@ -1063,12 +1071,15 @@ async def record_and_protect(request: Request, call_next):
     h["X-Content-Type-Options"] = "nosniff"
     h["Referrer-Policy"] = "strict-origin-when-cross-origin"
     h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    if request.url.hostname not in ("127.0.0.1", "localhost"):  # VS Code's preview shows the app in a frame
-        h["Strict-Transport-Security"] = "max-age=31536000"
+    h["Cache-Control"] = "no-cache" if request.url.path.startswith(("/static/", "/photo/")) else "no-store"
+    local = request.url.hostname in ("127.0.0.1", "localhost")  # VS Code preview uses a frame
+    policy = ("default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
+              "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'")
+    if not local:
+        policy += "; frame-ancestors 'none'"
+        h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         h["X-Frame-Options"] = "DENY"
-    if not request.url.path.startswith(("/docs", "/redoc")):
-        h["Content-Security-Policy"] = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                                        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'")
+    h["Content-Security-Policy"] = policy
     return response
 
 @app.get("/api/activity")
@@ -1145,6 +1156,9 @@ AdminCode.__table__.create(engine, checkfirst=True)
 def admin_code(db, kind, value):
     return db.scalar(select(AdminCode).where(AdminCode.kind == kind, AdminCode.digest == token_digest(kind + value), AdminCode.expires_at > datetime.utcnow()))
 
+class OtpInput(BaseModel):
+    code: str = Field(max_length=12)
+
 @app.post("/api/admin/otp", dependencies=[Depends(admin)])
 def admin_send_otp(db: Session = Depends(db_session)):
     user, password = os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASS", "").replace(" ", "")
@@ -1163,9 +1177,9 @@ def admin_send_otp(db: Session = Depends(db_session)):
     return {"message": "Code sent"}
 
 @app.post("/api/admin/verify", dependencies=[Depends(admin)])
-def admin_verify(code: str, db: Session = Depends(db_session)):
+def admin_verify(body: OtpInput, db: Session = Depends(db_session)):
     check_limit(db, limit_key("otp-try"), 5, 10, "Too many wrong codes. Wait 10 minutes.")
-    x = admin_code(db, "otp", code.strip())
+    x = admin_code(db, "otp", body.code.strip())
     if not x:
         db.add(Attempt(key=limit_key("otp-try"))); db.commit(); raise HTTPException(401, "Wrong or expired code")
     db.delete(x); session = secrets.token_urlsafe(32)

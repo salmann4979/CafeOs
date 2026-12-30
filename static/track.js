@@ -5,7 +5,7 @@
   function track(no,box){
     const el=document.createElement('div');el.style.cssText='margin:18px 0;font-size:18px';box.appendChild(el);
     const tick=async()=>{const r=await fetch(`/api/public/${slug}/status/${encodeURIComponent(no)}`);if(!r.ok)return;const d=await r.json(),at=steps.indexOf(d.status);
-      el.innerHTML=`<b>${text[d.status]||d.status}</b><div style="display:flex;gap:4px;margin:10px 0">${steps.map((_,i)=>`<i style="flex:1;height:8px;border-radius:4px;background:${i<=at?'#2f7d46':'#ddd'}"></i>`).join('')}</div>${d.bill?`<a class="primary" href="${d.bill}" target="_blank">Download bill (PDF)</a>`:''}`};
+      el.innerHTML=`<b>${text[d.status]||d.status}</b><div class="cx3d93b160">${steps.map((_,i)=>`<i data-css="flex:1;height:8px;border-radius:4px;background:${i<=at?'#2f7d46':'#ddd'}"></i>`).join('')}</div>${d.bill?`<a class="primary" href="${d.bill}" target="_blank">Download bill (PDF)</a>`:''}`};
     tick();setInterval(tick,10000);
   }
   const asked=new URLSearchParams(location.search).get('order');
