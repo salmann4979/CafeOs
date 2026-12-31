@@ -9,10 +9,10 @@
       const phone=localStorage.getItem('pz_phone')||'';
       const r=await fetch('/api/public/'+slug+'/puzzle?phone='+phone);if(!r.ok)return;
       const d=await r.json();card.hidden=!d.enabled;if(!d.enabled)return;
-      card.textContent='';el('b',`Puzzle complete aakkiyal ${d.item} FREE!`,card);
-      if(phone){pieces(card,d.have,d.pieces);el('p',d.ready?`🎉 Counter-il ${phone} paranju free ${d.item} vaangu!`:`${d.have}/${d.pieces} pieces. Order serve cheythaal piece kittum.`,card);}
-      const b=el('button',phone?'Number maattuka':'Mobile number kodukku',card);b.className='small-btn';
-      b.onclick=()=>{const n=(prompt('Mobile number (order cheyyumbolum ithu thanne kodukku)')||'').replace(/\D/g,'').slice(-10);if(n.length===10){localStorage.setItem('pz_phone',n);draw();}};
+      card.textContent='';el('b',`Complete the puzzle and get a FREE ${d.item}!`,card);
+      if(phone){pieces(card,d.have,d.pieces);el('p',d.ready?`🎉 Tell ${phone} at the counter to get your free ${d.item}!`:`${d.have}/${d.pieces} pieces. You get a piece when your order is served.`,card);}
+      const b=el('button',phone?'Change mobile number':'Add mobile number',card);b.className='small-btn';
+      b.onclick=()=>{const n=(prompt('Enter your mobile number (use the same number when you order)')||'').replace(/\D/g,'').slice(-10);if(n.length===10){localStorage.setItem('pz_phone',n);draw();}};
     }
     draw();setInterval(draw,30000);return;
   }
@@ -31,13 +31,13 @@
           el('span',' Free item: ',row);const item=el('select','',row);menu.forEach(m=>{el('option',m.name,item).value=m.id;});if(s.menu_item_id)item.value=s.menu_item_id;
           const save=el('button','Save',row);save.className='primary';
           save.onclick=async()=>{try{await api('/api/puzzle',{method:'PUT',body:JSON.stringify({enabled:on.checked,pieces:Number(n.value),menu_item_id:Number(item.value)})});alert('Saved');}catch(e){alert(e.message)}};
-        }else el('p',s.enabled?`ON: ${s.pieces} pieces = free ${s.item}`:'Offer OFF aanu',root);
+        }else el('p',s.enabled?`ON: ${s.pieces} pieces = free ${s.item}`:'Offer is OFF',root);
         el('h4','Customer check',root);const phone=el('input','',root);phone.placeholder='Mobile number';
         const check=el('button','Check',root);check.className='small-btn';const res=el('div','',root);
         check.onclick=async()=>{try{
           const c=await api('/api/puzzle/check?phone='+encodeURIComponent(phone.value));res.textContent='';
           pieces(res,c.have,c.pieces);el('p',`${c.have}/${c.pieces}`,res);
-          if(c.ready){const give=el('button',`Free ${c.item} koduthu`,res);give.className='primary';
+          if(c.ready){const give=el('button',`Mark free ${c.item} as given`,res);give.className='primary';
             give.onclick=async()=>{give.disabled=true;try{await api('/api/puzzle/redeem',{method:'POST',body:JSON.stringify({phone:phone.value})});check.onclick();}catch(e){alert(e.message)}};}
         }catch(e){alert(e.message)}};
       }catch(e){alert(e.message)}
