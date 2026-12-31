@@ -710,7 +710,7 @@ class TableBillInput(BaseModel):
 def unbilled_orders(db: Session, cafe_id: int):
     billed = set(db.scalars(select(Bill.order_id).where(Bill.cafe_id == cafe_id)))
     billed |= set(db.scalars(select(BillOrder.order_id).join(Bill, Bill.id == BillOrder.bill_id).where(Bill.cafe_id == cafe_id)))
-    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, (Order.table_id.is_not(None)) | Order.customer_name.startswith("Takeaway"), Order.status.not_in(["Cancelled","Pending"]),
+    rows = db.scalars(select(Order).where(Order.cafe_id == cafe_id, (Order.table_id.is_not(None)) | Order.customer_name.startswith("Takeaway") | Order.customer_name.startswith("Delivery:"), Order.status.not_in(["Cancelled","Pending"]),
                                           Order.created_at > datetime.utcnow() - timedelta(hours=24)).order_by(Order.id)).all()
     return [o for o in rows if o.id not in billed]
 

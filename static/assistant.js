@@ -54,6 +54,8 @@
     if(known){
       const fresh=list.filter(o=>!known.has(o.id)&&['Pending','New'].includes(o.status)).reverse();
       for(const o of fresh){
+        const isDelivery=(o.customer_name||'').startsWith('Delivery:');
+        if(isDelivery){const what=o.items.map(i=>`${i.quantity} ${i.name}`).join(', ');reply(`Delivery order vannu! ${what}.`,`ചേട്ടാ, ഒരു ഡെലിവറി ഓർഡർ വന്നിട്ടുണ്ടേ! ${what}.`);continue;}
         const items=o.items.map(i=>`${i.quantity} ${i.name}`).join(', ');
         reply(`Puthiya order vannu! ${items}.`,`ചേട്ടാ, പുതിയൊരു ഓർഡർ വന്നിട്ടുണ്ടേ! ${items}.`);
       }
