@@ -99,3 +99,22 @@ body:has(.workspace) main{max-width:none!important;padding:0!important;margin:0!
 .kbot img{animation:kf 3s ease-in-out infinite}
 @keyframes kj{50%{transform:translateY(-6px)}}
 @media(prefers-reduced-motion:reduce){#bot>button,.kbot img{animation:none}}
+
+/* CafeOS mobile sidebar bottom navigation spacing fix */
+@media (max-width: 760px) {
+  .workspace-tabs {
+    justify-content: flex-start !important;
+    align-content: flex-start !important;
+    row-gap: 8px !important;
+  }
+
+  .workspace-tabs > .tab {
+    margin-top: 0 !important;
+    flex-shrink: 0 !important;
+  }
+
+  .workspace-tabs .kout {
+    margin: 8px 0 0 !important;
+    flex-shrink: 0 !important;
+  }
+}
