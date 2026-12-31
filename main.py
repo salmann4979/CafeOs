@@ -1229,14 +1229,26 @@ ROLE_ACCESS["cashier"] += [("GET", r"/api/puzzle(/check)?"), ("POST", r"/api/puz
 class PuzzleInput(BaseModel):
     enabled: bool
     pieces: int = Field(ge=3, le=10)
-    menu_item_id: int
+    item_ids: list[int] = Field(min_length=1, max_length=30)
 class PuzzlePhone(BaseModel):
     phone: str = Field(max_length=20)
 
+class PuzzleList(Base):  # foods the free item rotates through
+    __tablename__ = "puzzle_lists"
+    cafe_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_ids: Mapped[str] = mapped_column(String(400), default="")
+Base.metadata.create_all(engine, tables=[PuzzleList.__table__])
+
 def puzzle_state(db, cafe_id, phone):
     p = db.get(Puzzle, cafe_id)
-    item = db.scalar(select(MenuItem).where(MenuItem.id == p.menu_item_id, MenuItem.cafe_id == cafe_id)) if p else None
-    out = {"enabled": bool(p and p.enabled and item), "pieces": p.pieces if p else 5, "menu_item_id": p.menu_item_id if p else 0,
+    saved = db.get(PuzzleList, cafe_id)
+    wanted = [int(i) for i in saved.item_ids.split(",") if i] if saved else []
+    if p and not wanted: wanted = [p.menu_item_id]
+    found = {x.id: x for x in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe_id, MenuItem.id.in_(wanted)))}
+    ids = [i for i in wanted if i in found]
+    rounds = len(db.scalars(select(PuzzleRedeem).where(PuzzleRedeem.cafe_id == cafe_id, PuzzleRedeem.phone == clean_phone(phone))).all()) if clean_phone(phone) else 0
+    item = found[ids[rounds % len(ids)]] if p and ids else None  # next food after every free one
+    out = {"enabled": bool(p and p.enabled and item), "pieces": p.pieces if p else 5, "menu_item_id": item.id if item else 0, "item_ids": ids,
            "item": item.name if item else "", "have": 0, "ready": False}
     phone = clean_phone(phone)
     if out["enabled"] and phone:
@@ -1252,10 +1264,13 @@ def puzzle_get(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_sess
     return puzzle_state(db, cafe.id, "")
 @app.put("/api/puzzle")
 def puzzle_save(data: PuzzleInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
-    if not db.scalar(select(MenuItem).where(MenuItem.id == data.menu_item_id, MenuItem.cafe_id == cafe.id)): raise HTTPException(400, "Choose a menu item")
+    ids = list(dict.fromkeys(data.item_ids))
+    if len(db.scalars(select(MenuItem.id).where(MenuItem.cafe_id == cafe.id, MenuItem.id.in_(ids))).all()) != len(ids): raise HTTPException(400, "Choose menu items")
+    saved = db.get(PuzzleList, cafe.id) or PuzzleList(cafe_id=cafe.id)
+    saved.item_ids = ",".join(map(str, ids)); db.add(saved)
     p = db.get(Puzzle, cafe.id)
     if not p: p = Puzzle(cafe_id=cafe.id, since=datetime.utcnow().isoformat()); db.add(p)
-    p.enabled, p.pieces, p.menu_item_id = int(data.enabled), data.pieces, data.menu_item_id
+    p.enabled, p.pieces, p.menu_item_id = int(data.enabled), data.pieces, ids[0]
     db.commit(); return puzzle_state(db, cafe.id, "")
 @app.get("/api/puzzle/check")
 def puzzle_check(phone: str, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):

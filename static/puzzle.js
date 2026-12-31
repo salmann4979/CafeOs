@@ -39,10 +39,11 @@
         if(role==='owner'){
           const menu=await api('/api/menu'),row=el('p','',root),on=el('input','',row);on.type='checkbox';on.checked=s.enabled;el('span',' Offer ON  ',row);
           el('span','Pieces: ',row);const n=el('input','',row);n.type='number';n.min=3;n.max=10;n.value=s.pieces;
-          el('span',' Free item: ',row);const item=el('select','',row);menu.forEach(m=>{el('option',m.name,item).value=m.id;});if(s.menu_item_id)item.value=s.menu_item_id;
+          el('span',' Free item: ',row);const item=el('select','',row);item.multiple=true;item.size=6;menu.forEach(m=>{el('option',m.name,item).value=m.id;});[...item.options].forEach(o=>o.selected=s.item_ids.includes(Number(o.value)));
+          el('p','Select 2 or more foods (hold Cmd / Ctrl). The free food changes after each completed puzzle.',root);
           const save=el('button','Save',row);save.className='primary';
-          save.onclick=async()=>{try{await api('/api/puzzle',{method:'PUT',body:JSON.stringify({enabled:on.checked,pieces:Number(n.value),menu_item_id:Number(item.value)})});alert('Saved');}catch(e){alert(e.message)}};
-        }else el('p',s.enabled?`ON: ${s.pieces} pieces = free ${s.item}`:'Offer is OFF',root);
+          save.onclick=async()=>{try{await api('/api/puzzle',{method:'PUT',body:JSON.stringify({enabled:on.checked,pieces:Number(n.value),item_ids:[...item.selectedOptions].map(o=>Number(o.value))})});alert('Saved');}catch(e){alert(e.message)}};
+        }else el('p',s.enabled?`ON: ${s.pieces} pieces = one free food`:'Offer is OFF',root);
         if(role==='owner')el('p','Puzzle picture = the free item\'s menu photo. Add a photo to that item first.',root);
         el('h4','Customer check',root);const phone=el('input','',root);phone.placeholder='Mobile number';
         const check=el('button','Check',root);check.className='small-btn';const res=el('div','',root);
