@@ -46,3 +46,11 @@
 :root .cxf2bc6cfa.cxf2bc6cfa.cxf2bc6cfa{font-size:34px;background:none;border:0;color:#e8a93a;padding:4px;cursor:pointer}
 :root .cx9f5c194b.cx9f5c194b.cx9f5c194b{width:100%;min-height:70px;margin:8px 0;padding:10px;border-radius:10px}
 :root .cx3d93b160.cx3d93b160.cx3d93b160{display:flex;gap:4px;margin:10px 0}
+
+/* phone: every menu button the same size, in one swipeable row */
+@media(max-width:760px){
+.workspace-tabs{overflow-x:auto!important;overflow-y:hidden!important;align-items:center!important;gap:6px!important}
+.workspace-tabs .tab,.workspace-tabs .kout{flex:0 0 auto!important;display:flex!important;align-items:center;justify-content:center;height:38px!important;width:auto!important;margin:0!important;padding:0 14px!important;border-radius:12px!important;font:600 13px 'DM Sans',sans-serif!important;white-space:nowrap}
+.workspace-tabs .tab{gap:8px!important}
+.workspace-tabs .kout{border:1px solid #ffffff33!important;color:#f3e9da!important;background:none!important}
+}
