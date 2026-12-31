@@ -1275,3 +1275,11 @@ def puzzle_public(slug: str, request: Request, phone: str = "", db: Session = De
     cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
     if not cafe: raise HTTPException(404, "Cafe not found")
     return puzzle_state(db, cafe.id, phone)
+
+# Refuse oversized requests before reading them
+@app.middleware("http")
+async def limit_body(request: Request, call_next):
+    size = request.headers.get("content-length", "")
+    if size.isdigit() and int(size) > 4_000_000:
+        return JSONResponse({"detail": "Request is too large"}, status_code=413)
+    return await call_next(request)
