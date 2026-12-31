@@ -14,7 +14,7 @@
       const b=el('button',phone?'Change mobile number':'Add mobile number',card);b.className='small-btn';
       b.onclick=()=>{const n=(prompt('Enter your mobile number (use the same number when you order)')||'').replace(/\D/g,'').slice(-10);if(n.length===10){localStorage.setItem('pz_phone',n);draw();}};
     }
-    draw();setInterval(draw,30000);return;
+    draw();return;
   }
   new MutationObserver(()=>{
     const out=document.querySelector('.workspace-tabs .kout');

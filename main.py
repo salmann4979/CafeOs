@@ -1270,7 +1270,7 @@ def puzzle_use(data: PuzzlePhone, cafe: Cafe = Depends(current_cafe), db: Sessio
 @app.get("/api/public/{slug}/puzzle")
 def puzzle_public(slug: str, request: Request, phone: str = "", db: Session = Depends(db_session)):
     key = limit_key("puzzle", client_ip(request), slug)
-    check_limit(db, key, 300, 10, "Please try again later.")
+    check_limit(db, key, 40, 10, "Please try again later.")
     db.add(Attempt(key=key)); db.commit()
     cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
     if not cafe: raise HTTPException(404, "Cafe not found")
