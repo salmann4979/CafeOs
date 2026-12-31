@@ -1209,3 +1209,69 @@ def admin_verify(body: OtpInput, db: Session = Depends(db_session)):
     db.delete(x); session = secrets.token_urlsafe(32)
     db.add(AdminCode(kind="session", digest=token_digest("session" + session), expires_at=datetime.utcnow() + timedelta(hours=1))); db.commit()
     return {"session": session}
+
+# Puzzle offer (off by default for every cafe)
+class Puzzle(Base):
+    __tablename__ = "puzzle_settings"
+    cafe_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[int] = mapped_column(Integer, default=0)
+    pieces: Mapped[int] = mapped_column(Integer, default=5)
+    menu_item_id: Mapped[int] = mapped_column(Integer, default=0)
+    since: Mapped[str] = mapped_column(String(32), default="")
+class PuzzleRedeem(Base):
+    __tablename__ = "puzzle_redeems"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(Integer, index=True)
+    phone: Mapped[str] = mapped_column(String(10))
+    pieces: Mapped[int] = mapped_column(Integer)
+Base.metadata.create_all(engine, tables=[Puzzle.__table__, PuzzleRedeem.__table__])
+ROLE_ACCESS["cashier"] += [("GET", r"/api/puzzle(/check)?"), ("POST", r"/api/puzzle/redeem")]
+class PuzzleInput(BaseModel):
+    enabled: bool
+    pieces: int = Field(ge=3, le=10)
+    menu_item_id: int
+class PuzzlePhone(BaseModel):
+    phone: str = Field(max_length=20)
+
+def puzzle_state(db, cafe_id, phone):
+    p = db.get(Puzzle, cafe_id)
+    item = db.scalar(select(MenuItem).where(MenuItem.id == p.menu_item_id, MenuItem.cafe_id == cafe_id)) if p else None
+    out = {"enabled": bool(p and p.enabled and item), "pieces": p.pieces if p else 5, "menu_item_id": p.menu_item_id if p else 0,
+           "item": item.name if item else "", "have": 0, "ready": False}
+    phone = clean_phone(phone)
+    if out["enabled"] and phone:
+        orders = db.scalars(select(Order).join(OrderPhone, OrderPhone.order_id == Order.id).where(Order.cafe_id == cafe_id, OrderPhone.phone == phone, Order.status == "Served")).all()
+        earned = sum(1 for o in orders if o.created_at.isoformat() >= p.since)
+        used = sum(r.pieces for r in db.scalars(select(PuzzleRedeem).where(PuzzleRedeem.cafe_id == cafe_id, PuzzleRedeem.phone == phone)))
+        left = max(earned - used, 0)
+        out["have"] = min(left, p.pieces); out["ready"] = left >= p.pieces
+    return out
+
+@app.get("/api/puzzle")
+def puzzle_get(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    return puzzle_state(db, cafe.id, "")
+@app.put("/api/puzzle")
+def puzzle_save(data: PuzzleInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    if not db.scalar(select(MenuItem).where(MenuItem.id == data.menu_item_id, MenuItem.cafe_id == cafe.id)): raise HTTPException(400, "Choose a menu item")
+    p = db.get(Puzzle, cafe.id)
+    if not p: p = Puzzle(cafe_id=cafe.id, since=datetime.utcnow().isoformat()); db.add(p)
+    p.enabled, p.pieces, p.menu_item_id = int(data.enabled), data.pieces, data.menu_item_id
+    db.commit(); return puzzle_state(db, cafe.id, "")
+@app.get("/api/puzzle/check")
+def puzzle_check(phone: str, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    return puzzle_state(db, cafe.id, phone)
+@app.post("/api/puzzle/redeem")
+def puzzle_use(data: PuzzlePhone, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
+    db.scalar(select(Puzzle).where(Puzzle.cafe_id == cafe.id).with_for_update())  # two counters cannot redeem together
+    s = puzzle_state(db, cafe.id, data.phone)
+    if not s["ready"]: raise HTTPException(400, "Puzzle is not complete")
+    db.add(PuzzleRedeem(cafe_id=cafe.id, phone=clean_phone(data.phone), pieces=s["pieces"])); db.commit()
+    return {"message": "Redeemed", "item": s["item"]}
+@app.get("/api/public/{slug}/puzzle")
+def puzzle_public(slug: str, request: Request, phone: str = "", db: Session = Depends(db_session)):
+    key = limit_key("puzzle", client_ip(request), slug)
+    check_limit(db, key, 300, 10, "Please try again later.")
+    db.add(Attempt(key=key)); db.commit()
+    cafe = db.scalar(select(Cafe).where(Cafe.slug == slug))
+    if not cafe: raise HTTPException(404, "Cafe not found")
+    return puzzle_state(db, cafe.id, phone)
