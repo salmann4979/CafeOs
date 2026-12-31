@@ -685,7 +685,7 @@ def list_logins(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_ses
 def create_staff_login(data: StaffLoginInput, cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     username = data.username.lower().strip()
     if not re.fullmatch(r"[a-z0-9._-]{3,30}", username): raise HTTPException(422, "Username: 3-30 letters, numbers, dot, dash or underscore")
-    if data.role not in ROLE_ACCESS: raise HTTPException(422, "Role must be cashier or kitchen")
+    if data.role not in ROLE_ACCESS: raise HTTPException(422, "Role must be cashier, kitchen or delivery")
     if db.scalar(select(StaffLogin).where(StaffLogin.username == username)): raise HTTPException(409, "This username is already taken")
     db.add(StaffLogin(cafe_id=cafe.id, name=data.name.strip(), username=username, password_hash=hash_password(data.password), role=data.role))
     db.commit(); return {"message": "Login created"}
@@ -1073,7 +1073,7 @@ async def record_and_protect(request: Request, call_next):
     if response is None:
         response = await call_next(request)
 
-    if not valid_token and request.method == "GET" and (request.url.path == "/" or request.url.path == "/admin" or request.url.path.startswith("/c/")):
+    if not valid_token and request.method == "GET" and (request.url.path == "/" or request.url.path == "/admin" or request.url.path == "/agent" or request.url.path.startswith(("/c/", "/d/"))):
         response.set_cookie(
             "cafeos_csrf",
             secrets.token_urlsafe(32),
@@ -1094,7 +1094,7 @@ async def record_and_protect(request: Request, call_next):
     h = response.headers
     h["X-Content-Type-Options"] = "nosniff"
     h["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    h["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(self)"
     h["Cache-Control"] = "no-store"
     local = request.url.hostname in ("127.0.0.1", "localhost")  # VS Code preview uses a frame
     policy = ("default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; "
@@ -1298,3 +1298,5 @@ async def limit_body(request: Request, call_next):
     if size.isdigit() and int(size) > 4_000_000:
         return JSONResponse({"detail": "Request is too large"}, status_code=413)
     return await call_next(request)
+
+import delivery  # delivery routes

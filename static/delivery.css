@@ -1,0 +1,7 @@
+body{margin:0;background:#f7f2e9;color:#1d2b22;font-family:system-ui,sans-serif}
+main,.dv{max-width:520px;margin:auto;padding:16px}
+article{background:#fff;border-radius:14px;padding:14px;margin:12px 0;box-shadow:0 2px 10px #0001}
+input,textarea,button,a.btn{font:inherit;width:100%;box-sizing:border-box;padding:11px;margin:5px 0;border-radius:10px;border:1px solid #cfc7b8}
+button,a.btn{display:block;text-align:center;text-decoration:none;background:#1f4d36;color:#fff;border:0}
+label input{width:80px;float:right}
+img{display:block;margin:auto;max-width:220px;width:100%}
