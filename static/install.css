@@ -1,0 +1,91 @@
+.dl-btn{margin-left:auto;margin-right:18px;background:#e8bf85;color:#2b221b;border:0;border-radius:999px;padding:10px 16px;font:700 12px 'DM Sans',sans-serif;cursor:pointer;white-space:nowrap}
+.dl-btn:hover{background:#f2d3a4}
+.dl-back{position:fixed;inset:0;background:#2b221b99;display:flex;align-items:center;justify-content:center;padding:20px;z-index:1000}
+.dl-box{background:#fff;color:#2b221b;border-radius:18px;padding:24px;max-width:340px;width:100%;text-align:center;font:14px 'DM Sans',sans-serif}
+.dl-box img{width:72px;height:72px;border-radius:16px}
+.dl-box ol{text-align:left;line-height:2}
+.dl-box .primary{width:100%}
+salmanfariza@Salmanfarizs-MacBook-Air CafeOS %  source /Users/salmanfariza/Downloads/CafeOS/.venv/bin/activate
+(.venv) salmanfariza@Salmanfarizs-MacBook-Air CafeOS % bash <<'ALL'
+set -e
+git pull
+if [ -f puzzle_mix.sh ]; then bash puzzle_mix.sh; rm puzzle_mix.sh; fi
+cat > static/install.js <<'JS'
+// "Download app" button: uses the browser's install box, or shows the steps when there is none.
+(function(){
+  if(matchMedia('(display-mode: standalone)').matches||navigator.standalone)return;
+  let offer=null;
+  addEventListener('beforeinstallprompt',e=>{e.preventDefault();offer=e;});
+  const el=(tag,cls,text,parent)=>{const e=document.createElement(tag);e.className=cls;if(text)e.textContent=text;if(parent)parent.appendChild(e);return e;};
+  function steps(){
+    const ua=navigator.userAgent;
+    const list=/iPhone|iPad/.test(ua)?['Open this page in Safari','Tap the Share button','Tap “Add to Home Screen”'] 
+      :/Android/.test(ua)?['Open this page in Chrome','Tap the ⋮ menu','Tap “Install app” or “Add to Home screen”']
+      :/Safari/.test(ua)&&!/Chrome|Edg/.test(ua)?['Open the File menu','Click “Add to Dock”']
+      :['Use Chrome or Edge','Click the install icon in the address bar'];
+    const back=el('div','dl-back','',document.body),box=el('div','dl-box','',back);
+    el('img','','',box).src='/static/icon-192.png';el('h3','','Get CafeOS',box);
+    const ol=el('ol','','',box);list.forEach(t=>el('li','',t,ol));
+    el('button','primary','Got it',box).onclick=()=>back.remove();
+    back.onclick=e=>{if(e.target===back)back.remove();};
+  }
+  async function install(){if(!offer)return steps();offer.prompt();await offer.userChoice;offer=null;}
+  function make(cls){const b=el('button',cls,'⤓ Download app');b.type='button';b.onclick=install;return b;}
+  const signIn=document.getElementById('navLogin');
+  if(signIn)signIn.before(make('dl-btn'));
+  new MutationObserver(()=>{
+    const out=document.querySelector('.workspace-tabs .kout');
+    if(out&&!document.querySelector('.kdl'))out.before(make('kout kdl'));
+  }).observe(document.body,{childList:true,subtree:true});
+})();
+JS
+cat > static/install.css <<'CSS'
+.dl-btn{margin-left:auto;margin-right:18px;background:#e8bf85;color:#2b221b;border:0;border-radius:999px;padding:10px 16px;font:700 12px 'DM Sans',sans-serif;cursor:pointer;white-space:nowrap}
+.dl-btn:hover{background:#f2d3a4}
+.dl-back{position:fixed;inset:0;background:#2b221b99;display:flex;align-items:center;justify-content:center;padding:20px;z-index:1000}
+.dl-box{background:#fff;color:#2b221b;border-radius:18px;padding:24px;max-width:340px;width:100%;text-align:center;font:14px 'DM Sans',sans-serif}
+.dl-box img{width:72px;height:72px;border-radius:16px}
+.dl-box ol{text-align:left;line-height:2}
+.dl-box .primary{width:100%}
+heredoc>bash <<'ALL'
+set -e
+git pull
+if [ -f puzzle_mix.sh ]; then bash puzzle_mix.sh; rm puzzle_mix.sh; fi
+cat > static/install.js <<'JS'
+// "Download app" button: uses the browser's install box, or shows the steps when there is none.
+(function(){
+  if(matchMedia('(display-mode: standalone)').matches||navigator.standalone)return;
+  let offer=null;
+  addEventListener('beforeinstallprompt',e=>{e.preventDefault();offer=e;});
+  const el=(tag,cls,text,parent)=>{const e=document.createElement(tag);e.className=cls;if(text)e.textContent=text;if(parent)parent.appendChild(e);return e;};
+  function steps(){
+    const ua=navigator.userAgent;
+    const list=/iPhone|iPad/.test(ua)?['Open this page in Safari','Tap the Share button','Tap “Add to Home Screen”']
+      :/Android/.test(ua)?['Open this page in Chrome','Tap the ⋮ menu','Tap “Install app” or “Add to Home screen”']
+      :/Safari/.test(ua)&&!/Chrome|Edg/.test(ua)?['Open the File menu','Click “Add to Dock”']
+      :['Use Chrome or Edge','Click the install icon in the address bar'];
+    const back=el('div','dl-back','',document.body),box=el('div','dl-box','',back);
+    el('img','','',box).src='/static/icon-192.png';el('h3','','Get CafeOS',box);
+    const ol=el('ol','','',box);list.forEach(t=>el('li','',t,ol));
+    el('button','primary','Got it',box).onclick=()=>back.remove();
+    back.onclick=e=>{if(e.target===back)back.remove();};
+  }
+  async function install(){if(!offer)return steps();offer.prompt();await offer.userChoice;offer=null;}
+  function make(cls){const b=el('button',cls,'⤓ Download app');b.type='button';b.onclick=install;return b;}
+  const signIn=document.getElementById('navLogin');
+  if(signIn)signIn.before(make('dl-btn'));
+  new MutationObserver(()=>{
+    const out=document.querySelector('.workspace-tabs .kout');
+    if(out&&!document.querySelector('.kdl'))out.before(make('kout kdl'));
+  }).observe(document.body,{childList:true,subtree:true});
+})();
+JS
+cat > static/install.css <<'CSS'
+.dl-btn{margin-left:auto;margin-right:18px;background:#e8bf85;color:#2b221b;border:0;border-radius:999px;padding:10px 16px;font:700 12px 'DM Sans',sans-serif;cursor:pointer;white-space:nowrap}
+.dl-btn:hover{background:#f2d3a4}
+.dl-back{position:fixed;inset:0;background:#2b221b99;display:flex;align-items:center;justify-content:center;padding:20px;z-index:1000}
+.dl-box{background:#fff;color:#2b221b;border-radius:18px;padding:24px;max-width:340px;width:100%;text-align:center;font:14px 'DM Sans',sans-serif}
+.dl-box img{width:72px;height:72px;border-radius:16px}
+.dl-box ol{text-align:left;line-height:2}
+.dl-box .primary{width:100%}
+@media(max-width:700px){.nav .nav-tag{display:none}.dl-btn{margin-right:10px;padding:8px 12px}}
