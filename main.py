@@ -1230,6 +1230,7 @@ class PuzzleInput(BaseModel):
     enabled: bool
     pieces: int = Field(ge=3, le=10)
     item_ids: list[int] = Field(min_length=1, max_length=30)
+    times: int = Field(default=4, ge=2, le=10)
 class PuzzlePhone(BaseModel):
     phone: str = Field(max_length=20)
 
@@ -1239,24 +1240,46 @@ class PuzzleList(Base):  # foods the free item rotates through
     item_ids: Mapped[str] = mapped_column(String(400), default="")
 Base.metadata.create_all(engine, tables=[PuzzleList.__table__])
 
+class PuzzleClaim(Base):  # a free item that was given
+    __tablename__ = "puzzle_claims"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cafe_id: Mapped[int] = mapped_column(Integer, index=True)
+    phone: Mapped[str] = mapped_column(String(10))
+    item_id: Mapped[int] = mapped_column(Integer)
+    last_order: Mapped[int] = mapped_column(Integer)
+class PuzzleRule(Base):  # spend needed, as a multiple of the free item's price
+    __tablename__ = "puzzle_rules"
+    cafe_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    times: Mapped[int] = mapped_column(Integer, default=4)
+Base.metadata.create_all(engine, tables=[PuzzleClaim.__table__, PuzzleRule.__table__])
+
+def piece_of(order_id, ids):  # looks random to the customer, but never changes for an order
+    return ids[int(hashlib.sha256(f"piece-{order_id}".encode()).hexdigest(), 16) % len(ids)]
+
 def puzzle_state(db, cafe_id, phone):
-    p = db.get(Puzzle, cafe_id)
-    saved = db.get(PuzzleList, cafe_id)
+    p, saved, rule = db.get(Puzzle, cafe_id), db.get(PuzzleList, cafe_id), db.get(PuzzleRule, cafe_id)
     wanted = [int(i) for i in saved.item_ids.split(",") if i] if saved else []
     if p and not wanted: wanted = [p.menu_item_id]
     found = {x.id: x for x in db.scalars(select(MenuItem).where(MenuItem.cafe_id == cafe_id, MenuItem.id.in_(wanted)))}
     ids = [i for i in wanted if i in found]
-    rounds = len(db.scalars(select(PuzzleRedeem).where(PuzzleRedeem.cafe_id == cafe_id, PuzzleRedeem.phone == clean_phone(phone))).all()) if clean_phone(phone) else 0
-    item = found[ids[rounds % len(ids)]] if p and ids else None  # next food after every free one
-    out = {"enabled": bool(p and p.enabled and item), "pieces": p.pieces if p else 5, "menu_item_id": item.id if item else 0, "item_ids": ids,
-           "item": item.name if item else "", "have": 0, "ready": False}
+    times = rule.times if rule else 4
+    out = {"enabled": bool(p and p.enabled and ids), "pieces": p.pieces if p else 4, "item_ids": ids, "times": times,
+           "boards": [], "ready": False, "item": "", "menu_item_id": 0, "spent": 0}
     phone = clean_phone(phone)
-    if out["enabled"] and phone:
-        orders = db.scalars(select(Order).join(OrderPhone, OrderPhone.order_id == Order.id).where(Order.cafe_id == cafe_id, OrderPhone.phone == phone, Order.status == "Served")).all()
-        earned = sum(1 for o in orders if o.created_at.isoformat() >= p.since)
-        used = sum(r.pieces for r in db.scalars(select(PuzzleRedeem).where(PuzzleRedeem.cafe_id == cafe_id, PuzzleRedeem.phone == phone)))
-        left = max(earned - used, 0)
-        out["have"] = min(left, p.pieces); out["ready"] = left >= p.pieces
+    if not out["enabled"]: return out
+    orders, claims = [], []
+    if phone:
+        orders = [o for o in db.scalars(select(Order).join(OrderPhone, OrderPhone.order_id == Order.id).where(Order.cafe_id == cafe_id, OrderPhone.phone == phone, Order.status == "Served")) if o.created_at.isoformat() >= p.since]
+        claims = db.scalars(select(PuzzleClaim).where(PuzzleClaim.cafe_id == cafe_id, PuzzleClaim.phone == phone)).all()
+    paid_from = max((c.last_order for c in claims), default=0)
+    out["spent"] = round(sum(o.total for o in orders if o.id > paid_from), 2)
+    for i in ids:
+        used = max((c.last_order for c in claims if c.item_id == i), default=0)
+        have = min(sum(1 for o in orders if o.id > used and piece_of(o.id, ids) == i), p.pieces)
+        need = max(round(found[i].price * times - out["spent"], 2), 0)
+        out["boards"].append({"id": i, "name": found[i].name, "have": have, "need": need})
+        if have >= p.pieces and not need and not out["ready"]:
+            out.update(ready=True, item=found[i].name, menu_item_id=i)
     return out
 
 @app.get("/api/puzzle")
@@ -1268,6 +1291,8 @@ def puzzle_save(data: PuzzleInput, cafe: Cafe = Depends(current_cafe), db: Sessi
     if len(db.scalars(select(MenuItem.id).where(MenuItem.cafe_id == cafe.id, MenuItem.id.in_(ids))).all()) != len(ids): raise HTTPException(400, "Choose menu items")
     saved = db.get(PuzzleList, cafe.id) or PuzzleList(cafe_id=cafe.id)
     saved.item_ids = ",".join(map(str, ids)); db.add(saved)
+    rule = db.get(PuzzleRule, cafe.id) or PuzzleRule(cafe_id=cafe.id)
+    rule.times = data.times; db.add(rule)
     p = db.get(Puzzle, cafe.id)
     if not p: p = Puzzle(cafe_id=cafe.id, since=datetime.utcnow().isoformat()); db.add(p)
     p.enabled, p.pieces, p.menu_item_id = int(data.enabled), data.pieces, ids[0]
@@ -1280,7 +1305,8 @@ def puzzle_use(data: PuzzlePhone, cafe: Cafe = Depends(current_cafe), db: Sessio
     db.scalar(select(Puzzle).where(Puzzle.cafe_id == cafe.id).with_for_update())  # two counters cannot redeem together
     s = puzzle_state(db, cafe.id, data.phone)
     if not s["ready"]: raise HTTPException(400, "Puzzle is not complete")
-    db.add(PuzzleRedeem(cafe_id=cafe.id, phone=clean_phone(data.phone), pieces=s["pieces"])); db.commit()
+    last = db.scalar(select(func.max(Order.id)).where(Order.cafe_id == cafe.id)) or 0
+    db.add(PuzzleClaim(cafe_id=cafe.id, phone=clean_phone(data.phone), item_id=s["menu_item_id"], last_order=last)); db.commit()
     return {"message": "Redeemed", "item": s["item"]}
 @app.get("/api/public/{slug}/puzzle")
 def puzzle_public(slug: str, request: Request, phone: str = "", db: Session = Depends(db_session)):
