@@ -1300,3 +1300,11 @@ async def limit_body(request: Request, call_next):
     return await call_next(request)
 
 import delivery  # delivery routes
+
+# Food photos rarely change: let phones and the CDN keep them for a day
+@app.middleware("http")
+async def cache_photos(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/photo/") and response.status_code == 200:
+        response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400"
+    return response
