@@ -7,10 +7,6 @@
   open.onclick=run(show);
   async function show(){
     const d=await call('/api/admin/plans'),cafes=await call('/api/admin/cafes');box.textContent='';
-    for(const [plan,have] of Object.entries(d.plans)){
-      el('h3',plan,box);const checks=Object.entries(d.features).map(([k,label])=>{const l=el('label','',box),c=el('input','',l);c.type='checkbox';c.value=k;c.checked=have.includes(k);el('span',label+'  ',l);return c;});
-      el('button','Save '+plan,box).onclick=run(async()=>{await call('/api/admin/plans/'+plan,'PUT',{features:checks.filter(c=>c.checked).map(c=>c.value)});alert('Saved');});
-    }
     el('h3','Cafe subscriptions (press only after payment is received)',box);
     for(const c of cafes){
       const row=el('p','',box),now=d.cafes[c.id];el('b',(c.name||'Cafe '+c.id)+' ['+(now?now.plan+', '+now.cycle:'no plan')+'] ',row);

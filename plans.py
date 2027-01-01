@@ -39,16 +39,6 @@ def cafe_id_for(db, request):
     if not token: return None
     return db.scalar(select(LoginSession.cafe_id).where(LoginSession.token_hash.in_([token_digest(token), token_digest("staff:" + token)])))
 
-@app.middleware("http")
-async def enforce_plan(request: Request, call_next):
-    feature = next((f for f, path in RULES if re.match(path, request.url.path)), None)
-    if feature:
-        with Session(engine) as db:
-            cafe_id = cafe_id_for(db, request)
-            if cafe_id and feature not in allowed(db, cafe_id):
-                return JSONResponse({"detail": f"{FEATURES[feature]} is not part of this cafe's plan"}, status_code=403)
-    return await call_next(request)
-
 @app.get("/api/plan")
 def my_plan(cafe: Cafe = Depends(current_cafe), db: Session = Depends(db_session)):
     row, have = db.get(CafePlan, cafe.id), allowed(db, cafe.id)
