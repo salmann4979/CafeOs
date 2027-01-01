@@ -1334,3 +1334,12 @@ async def cache_photos(request: Request, call_next):
     if request.url.path.startswith("/photo/") and response.status_code == 200:
         response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400"
     return response
+
+import plans  # subscription plans
+
+# Lets the Android app open full screen without an address bar
+@app.get("/.well-known/assetlinks.json")
+def assetlinks():
+    return [{"relation": ["delegate_permission/common.handle_all_urls"],
+             "target": {"namespace": "android_app", "package_name": "com.vikastra.cafeos",
+                        "sha256_cert_fingerprints": ["BA:27:4D:AB:B6:73:1C:A6:EC:23:A7:28:E0:27:CC:CB:22:91:26:58:DF:5E:E6:54:29:A7:13:71:A0:40:1E:3B"]}}]
